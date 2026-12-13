@@ -36,17 +36,44 @@ type Captured = {
 type WaitGate = {
   ctx: ExecutionContext;
   tasks: Promise<unknown>[];
+  /** Let the current timeout finish, including a later chunk above 30s. */
   release: () => void;
+  /** Block again for the next parked call. */
+  arm: () => void;
+  restore: () => void;
 };
+
+type SchedulerHost = typeof globalThis & { scheduler?: Scheduler };
+
+function asKeyPair(key: CryptoKey | CryptoKeyPair): CryptoKeyPair {
+  if (!("privateKey" in key)) {
+    throw new Error("expected a CryptoKeyPair");
+  }
+  return key;
+}
+
+function asJwk(value: ArrayBuffer | JsonWebKey): JsonWebKey {
+  if (value instanceof ArrayBuffer) {
+    throw new Error("expected a JWK");
+  }
+  return value;
+}
+
+function asRawKey(value: ArrayBuffer | JsonWebKey): ArrayBuffer {
+  if (!(value instanceof ArrayBuffer)) {
+    throw new Error("expected raw key bytes");
+  }
+  return value;
+}
 
 function b64url(bytes: Uint8Array): string {
   return Buffer.from(bytes).toString("base64url");
 }
 
 async function generateVapid(): Promise<{ publicKey: string; privateKey: string }> {
-  const key = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign"]);
-  const jwk = await crypto.subtle.exportKey("jwk", key.privateKey);
-  const raw = new Uint8Array(await crypto.subtle.exportKey("raw", key.publicKey));
+  const key = asKeyPair(await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign"]));
+  const jwk = asJwk(await crypto.subtle.exportKey("jwk", key.privateKey));
+  const raw = new Uint8Array(asRawKey(await crypto.subtle.exportKey("raw", key.publicKey)));
   if (!jwk.d) {
     throw new Error("VAPID private key missing d");
   }
@@ -54,8 +81,8 @@ async function generateVapid(): Promise<{ publicKey: string; privateKey: string 
 }
 
 async function generatePushKeys(): Promise<{ p256dh: string; auth: string }> {
-  const key = await crypto.subtle.generateKey({ name: "ECDH", namedCurve: "P-256" }, true, ["deriveBits"]);
-  const raw = new Uint8Array(await crypto.subtle.exportKey("raw", key.publicKey));
+  const key = asKeyPair(await crypto.subtle.generateKey({ name: "ECDH", namedCurve: "P-256" }, true, ["deriveBits"]));
+  const raw = new Uint8Array(asRawKey(await crypto.subtle.exportKey("raw", key.publicKey)));
   return { p256dh: b64url(raw), auth: b64url(crypto.getRandomValues(new Uint8Array(16))) };
 }
 
@@ -78,13 +105,20 @@ function testEnv(db: D1Database, vapid: { publicKey: string; privateKey: string 
 }
 
 function waitGate(): WaitGate {
-  let releaseWait: (() => void) | undefined;
+  const pending: Array<() => void> = [];
+  let passthrough = false;
   const tasks: Promise<unknown>[] = [];
-  globalThis.scheduler = {
-    wait: () =>
-      new Promise<void>((resolve) => {
-        releaseWait = resolve;
-      }),
+  const host = globalThis as SchedulerHost;
+  const previous = host.scheduler;
+  host.scheduler = {
+    wait: () => {
+      if (passthrough) {
+        return Promise.resolve();
+      }
+      return new Promise<void>((resolve) => {
+        pending.push(resolve);
+      });
+    },
   };
   const ctx = {
     waitUntil(promise: Promise<unknown>) {
@@ -96,8 +130,16 @@ function waitGate(): WaitGate {
     ctx,
     tasks,
     release() {
-      releaseWait?.();
-      releaseWait = undefined;
+      passthrough = true;
+      for (const resolve of pending.splice(0)) {
+        resolve();
+      }
+    },
+    arm() {
+      passthrough = false;
+    },
+    restore() {
+      host.scheduler = previous;
     },
   };
 }
@@ -294,10 +336,12 @@ describe("inbound park, answer, hangup, voicemail, and timeout", () => {
   afterEach(async () => {
     gate.release();
     await Promise.all(gate.tasks);
+    gate.restore();
     restoreFetch();
   });
 
   async function park(sid = "CA_in"): Promise<{ xml: string; sid: string }> {
+    gate.arm();
     const response = await handleIncomingVoice(
       new Request(`${ORIGIN}/twilio/voice/incoming`, { method: "POST" }),
       env,
@@ -392,6 +436,7 @@ describe("inbound park, answer, hangup, voicemail, and timeout", () => {
     const owner = await hangupCall(env, live.sid, alice);
     expect(owner.status).toBe(200);
     expect(form(twilioUpdates(captured).at(-1)!).get("Status")).toBe("completed");
+    // Hangup only REST-completes Twilio. D1 stays in-progress until the status callback.
     expect((await getCallByTwilioSid(db, live.sid))?.status).toBe("in-progress");
     expect((await getCallByTwilioSid(db, live.sid))?.answered_by_identity).toBe("alice_phone");
   });

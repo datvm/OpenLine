@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
@@ -11,7 +11,10 @@ const migrationsDir = join(dirname(fileURLToPath(import.meta.url)), "../migratio
  */
 export function createMemoryD1(): D1Database {
   const db = new DatabaseSync(":memory:");
-  for (const file of ["0001_init.sql", "0002_voice_active.sql", "0003_hold_music.sql"]) {
+  const migrations = readdirSync(migrationsDir)
+    .filter((file) => file.endsWith(".sql"))
+    .sort();
+  for (const file of migrations) {
     db.exec(readFileSync(join(migrationsDir, file), "utf8"));
   }
 
