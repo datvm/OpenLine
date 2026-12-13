@@ -8,7 +8,13 @@ import {
   type CallRow,
   type ClientRow,
 } from "./db";
-import { hangupTwilioCall, originOf, redirectCallToVoicemail, VOICEMAIL_PROMPT } from "./twilio";
+import {
+  hangupTwilioCall,
+  originOf,
+  redirectCallToDialClient,
+  redirectCallToVoicemail,
+  VOICEMAIL_PROMPT,
+} from "./twilio";
 
 export type CallActionBody = {
   status: number;
@@ -66,8 +72,13 @@ function claimedRow(
   return { ...call, ...patch };
 }
 
-/** First writer wins: ringing → in-progress. Client must accept() only after 200. */
-export async function answerCall(env: Env, sid: string, actor: ClientRow): Promise<CallActionBody> {
+/** First writer wins: ringing → in-progress, then Twilio Dials only this Client. */
+export async function answerCall(
+  env: Env,
+  request: Request,
+  sid: string,
+  actor: ClientRow,
+): Promise<CallActionBody> {
   const call = await getCallByTwilioSid(env.DB, sid);
   if (!call) {
     return notFound();
@@ -75,6 +86,10 @@ export async function answerCall(env: Env, sid: string, actor: ClientRow): Promi
 
   if (call.status === "in-progress" && call.answered_by_identity === actor.identity) {
     return okCall(call);
+  }
+
+  if (call.direction !== "inbound") {
+    return conflict(call, "Only inbound calls can be answered this way.");
   }
 
   if (call.status !== "ringing") {
@@ -86,6 +101,17 @@ export async function answerCall(env: Env, sid: string, actor: ClientRow): Promi
   if (!claimed) {
     const current = (await getCallByTwilioSid(env.DB, sid)) ?? call;
     return conflict(current, "Call was already handled.");
+  }
+
+  const dialed = await redirectCallToDialClient(env, call.twilio_call_sid, originOf(request), actor.identity);
+  if (!dialed) {
+    const endedAt = nowIso();
+    await transitionCall(env.DB, call.twilio_call_sid, ["in-progress"], "completed", {
+      updatedAt: endedAt,
+      endedAt,
+    });
+    await hangupTwilioCall(env, call.twilio_call_sid);
+    return { status: 502, body: { error: "Could not connect the call." } };
   }
 
   const updated = await getCallByTwilioSid(env.DB, sid);

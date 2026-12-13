@@ -49,6 +49,10 @@ public sealed class VoiceClient : IAsyncDisposable
 
     public Task AcceptAsync() => _js.InvokeVoidAsync("openLineVoice.accept").AsTask();
 
+    public Task ArmAutoAcceptAsync() => _js.InvokeVoidAsync("openLineVoice.armAutoAccept").AsTask();
+
+    public Task DisarmAutoAcceptAsync() => _js.InvokeVoidAsync("openLineVoice.disarmAutoAccept").AsTask();
+
     public async Task UnregisterAsync()
     {
         try

@@ -3,18 +3,21 @@ import {
   claimRingingCall,
   getCallByTwilioSid,
   getClientByIdentity,
+  getHoldMusicUrl,
+  getRingTimeoutSec,
   insertCall,
   insertMessage,
   insertVoicemail,
-  listRingableIdentities,
   markCallVoicemail,
   nowIso,
   transitionCall,
   upsertConversation,
-  getRingTimeoutSec,
   type CallRow,
 } from "./db";
 import { notifyAll } from "./push";
+
+/** Dial timeout after Answer claims the parent for one Client identity. */
+export const ANSWER_DIAL_TIMEOUT_SEC = 20;
 
 export function parseFormParams(body: string): Record<string, string> {
   const params: Record<string, string> = {};
@@ -121,7 +124,6 @@ function parseDuration(raw: string | undefined): number | null {
 }
 
 export const VOICEMAIL_PROMPT = "Please leave a message after the tone.";
-export const NO_DEVICE_VOICEMAIL_PROMPT = "No one is available. Please leave a message after the tone.";
 
 export function voicemailTwimlInner(origin: string, prompt: string): string {
   const recordingUrl = `${origin}/twilio/voice/recording`;
@@ -134,6 +136,71 @@ export function voicemailTwimlXml(origin: string, prompt: string): string {
 
 function voicemailRecordTwiml(request: Request, prompt: string): Response {
   return twiml(voicemailTwimlInner(originOf(request), prompt));
+}
+
+function clampRingTimeoutSec(value: number): number {
+  if (!Number.isFinite(value)) {
+    return 25;
+  }
+  return Math.max(1, Math.min(120, Math.round(value)));
+}
+
+/** scheduler.wait is often capped ~30s per call; chain chunks for longer ring timeouts. */
+const SCHEDULER_WAIT_CHUNK_MS = 30_000;
+
+/**
+ * Park TwiML: looping household hold music. Timeout is a waitUntil +
+ * scheduler.wait task that REST-updates the parent Call with voicemail
+ * Record TwiML if D1 is still ringing.
+ */
+export function parkCallerTwiml(holdMusicUrl: string): Response {
+  return twiml(`<Play loop="0">${xmlEscape(holdMusicUrl)}</Play>`);
+}
+
+async function waitRingTimeoutSec(timeoutSec: number, env: Env, callSid: string): Promise<boolean> {
+  let remainingMs = clampRingTimeoutSec(timeoutSec) * 1000;
+  while (remainingMs > 0) {
+    const chunkMs = Math.min(SCHEDULER_WAIT_CHUNK_MS, remainingMs);
+    await scheduler.wait(chunkMs);
+    remainingMs -= chunkMs;
+    if (remainingMs <= 0) {
+      return true;
+    }
+    const current = await getCallByTwilioSid(env.DB, callSid);
+    if (!current || current.status !== "ringing") {
+      return false;
+    }
+  }
+  return true;
+}
+
+/** After park timeout: first-writer ringing → no-answer, then Say+Record on the parent Call. */
+async function voicemailIfStillRinging(env: Env, origin: string, callSid: string, timeoutSec: number): Promise<void> {
+  const stillWaiting = await waitRingTimeoutSec(timeoutSec, env, callSid);
+  if (!stillWaiting) {
+    return;
+  }
+  const now = nowIso();
+  const claimed = await transitionCall(env.DB, callSid, ["ringing"], "no-answer", {
+    updatedAt: now,
+    endedAt: now,
+  });
+  if (!claimed) {
+    return;
+  }
+  await redirectCallToVoicemail(env, callSid, origin, VOICEMAIL_PROMPT);
+}
+
+export function dialClientTwimlXml(
+  origin: string,
+  identity: string,
+  parentCallSid: string,
+  timeoutSec = ANSWER_DIAL_TIMEOUT_SEC,
+): string {
+  const timeout = Math.max(1, Math.min(60, Math.round(timeoutSec)));
+  const statusUrl = `${origin}/twilio/voice/status`;
+  const actionUrl = `${origin}/twilio/voice/dial-complete`;
+  return `<?xml version="1.0" encoding="UTF-8"?><Response><Dial answerOnBridge="true" timeout="${timeout}" action="${xmlEscape(actionUrl)}" method="POST"><Client statusCallback="${xmlEscape(statusUrl)}" statusCallbackEvent="answered completed"><Identity>${xmlEscape(identity)}</Identity><Parameter name="parentCallSid" value="${xmlEscape(parentCallSid)}"/></Client></Dial></Response>`;
 }
 
 async function updateTwilioCall(env: Env, callSid: string, fields: Record<string, string>): Promise<boolean> {
@@ -187,6 +254,17 @@ export async function redirectCallToVoicemail(
   prompt: string,
 ): Promise<boolean> {
   return updateTwilioCall(env, callSid, { Twiml: voicemailTwimlXml(origin, prompt) });
+}
+
+export async function redirectCallToDialClient(
+  env: Env,
+  callSid: string,
+  origin: string,
+  identity: string,
+): Promise<boolean> {
+  return updateTwilioCall(env, callSid, {
+    Twiml: dialClientTwimlXml(origin, identity, callSid),
+  });
 }
 
 /** True if this caller may return Say+Record: we just claimed missed, or VM was already claimed. */
@@ -256,6 +334,9 @@ export async function handleIncomingVoice(
     updated_at: now,
   });
 
+  const origin = originOf(request);
+  const [timeout, holdMusicUrl] = await Promise.all([getRingTimeoutSec(env.DB), getHoldMusicUrl(env.DB)]);
+
   if (inserted) {
     ctx.waitUntil(
       notifyAll(env, {
@@ -265,33 +346,27 @@ export async function handleIncomingVoice(
         toE164: to,
       }),
     );
+    ctx.waitUntil(
+      voicemailIfStillRinging(env, origin, callSid, timeout).catch((error: unknown) => {
+        console.error(
+          JSON.stringify({
+            message: "park timeout voicemail failed",
+            callSid,
+            error: error instanceof Error ? error.message : String(error),
+          }),
+        );
+      }),
+    );
   }
 
-  const timeout = await getRingTimeoutSec(env.DB);
-  const identities = await listRingableIdentities(env.DB);
-  const statusUrl = `${originOf(request)}/twilio/voice/status`;
-  const actionUrl = `${originOf(request)}/twilio/voice/dial-complete`;
-
-  if (identities.length === 0) {
-    if (!(await mayRecordVoicemail(env, callSid, now))) {
-      return emptyTwiml();
-    }
-    return voicemailRecordTwiml(request, NO_DEVICE_VOICEMAIL_PROMPT);
-  }
-
-  const clients = identities
-    .map(
-      (identity) =>
-        `<Client statusCallback="${xmlEscape(statusUrl)}" statusCallbackEvent="answered completed"><Identity>${xmlEscape(identity)}</Identity><Parameter name="parentCallSid" value="${xmlEscape(callSid)}"/></Client>`,
-    )
-    .join("");
-
-  return twiml(
-    `<Dial answerOnBridge="true" timeout="${timeout}" action="${xmlEscape(actionUrl)}" method="POST">${clients}</Dial>`,
-  );
+  return parkCallerTwiml(holdMusicUrl);
 }
 
-/** Dial `action`: branch on DialCallStatus and the D1 claim. Losers get empty TwiML. */
+/**
+ * Dial `action` after Answer (winner Dialed as one Client) and leftover
+ * Gather/Dial statuses from older park TwiML. Still ringing → voicemail Record.
+ * Already claimed → empty TwiML (do not kill Alice or an in-progress Record).
+ */
 export async function handleDialComplete(
   request: Request,
   env: Env,
@@ -331,7 +406,8 @@ export async function handleDialComplete(
     return emptyTwiml();
   }
 
-  if (dialStatus === "completed" || dialStatus === "answered") {
+  // Answer Dial connected, then the bridged call ended.
+  if (call.status === "in-progress" && (dialStatus === "completed" || dialStatus === "answered")) {
     await transitionCall(env.DB, call.twilio_call_sid, ["in-progress"], "completed", {
       updatedAt: now,
       endedAt: now,
@@ -340,30 +416,35 @@ export async function handleDialComplete(
     return emptyTwiml();
   }
 
-  if (dialStatus === "canceled") {
-    const claimed = await transitionCall(env.DB, call.twilio_call_sid, ["ringing"], "canceled", {
+  // Alice tapped Answer but this Device never accept()ed.
+  if (
+    call.status === "in-progress" &&
+    (dialStatus === "no-answer" || dialStatus === "busy" || dialStatus === "failed")
+  ) {
+    await transitionCall(env.DB, call.twilio_call_sid, ["in-progress"], "completed", {
       updatedAt: now,
       endedAt: now,
+      durationSec: duration,
     });
-    if (claimed) {
-      return emptyTwiml();
-    }
-    // REST send-to-voicemail already claimed; Dial action must not Hangup the Record.
-    const current = await getCallByTwilioSid(env.DB, call.twilio_call_sid);
-    if (current?.status === "voicemail" || current?.status === "no-answer") {
-      return voicemailRecordTwiml(request, VOICEMAIL_PROMPT);
-    }
+    return twiml("<Hangup/>");
+  }
+
+  if (call.status !== "ringing") {
     return emptyTwiml();
   }
 
-  if (dialStatus === "no-answer" || dialStatus === "busy" || dialStatus === "failed") {
-    if (!(await mayRecordVoicemail(env, call.twilio_call_sid, now))) {
-      return emptyTwiml();
-    }
-    return voicemailRecordTwiml(request, VOICEMAIL_PROMPT);
+  if (dialStatus === "canceled") {
+    await transitionCall(env.DB, call.twilio_call_sid, ["ringing"], "canceled", {
+      updatedAt: now,
+      endedAt: now,
+    });
+    return emptyTwiml();
   }
 
-  return emptyTwiml();
+  if (!(await mayRecordVoicemail(env, call.twilio_call_sid, now))) {
+    return emptyTwiml();
+  }
+  return voicemailRecordTwiml(request, VOICEMAIL_PROMPT);
 }
 
 export async function handleVoiceStatus(env: Env, params: Record<string, string>): Promise<Response> {

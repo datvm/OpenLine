@@ -70,6 +70,7 @@ export type MeJson = {
   notifyCalls: boolean;
   doNotRing: boolean;
   ringTimeoutSec: number;
+  holdMusicUrl: string;
 };
 
 export type ClientJson = {
@@ -129,7 +130,11 @@ export function nowIso(): string {
   return new Date().toISOString();
 }
 
-export function toMe(row: UserRow): MeJson {
+export const DEFAULT_HOLD_MUSIC_URL =
+  "https://s3.amazonaws.com/com.twilio.sounds.music/BusyStrings.mp3";
+export const HOLD_MUSIC_URL_MAX_LEN = 2048;
+
+export function toMe(row: UserRow, holdMusicUrl: string): MeJson {
   return {
     email: row.email,
     name: row.name,
@@ -137,6 +142,7 @@ export function toMe(row: UserRow): MeJson {
     notifyCalls: row.notify_calls !== 0,
     doNotRing: row.do_not_ring !== 0,
     ringTimeoutSec: row.ring_timeout_sec,
+    holdMusicUrl,
   };
 }
 
@@ -287,6 +293,26 @@ export async function getRingTimeoutSec(db: D1Database): Promise<number> {
   return Number.isFinite(parsed) && parsed > 0 ? parsed : 25;
 }
 
+export async function setSetting(db: D1Database, key: string, value: string): Promise<void> {
+  await db
+    .prepare(
+      `INSERT INTO settings (key, value) VALUES (?, ?)
+       ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+    )
+    .bind(key, value)
+    .run();
+}
+
+export async function getHoldMusicUrl(db: D1Database): Promise<string> {
+  const raw = (await getSetting(db, "hold_music_url"))?.trim() ?? "";
+  return raw || DEFAULT_HOLD_MUSIC_URL;
+}
+
+export async function setHoldMusicUrl(db: D1Database, url: string): Promise<void> {
+  const value = url.trim() || DEFAULT_HOLD_MUSIC_URL;
+  await setSetting(db, "hold_music_url", value);
+}
+
 export async function insertClient(
   db: D1Database,
   row: Pick<ClientRow, "id" | "user_email" | "identity" | "label" | "last_seen">,
@@ -353,7 +379,7 @@ export async function touchClient(db: D1Database, identity: string, lastSeen: st
     .run();
 }
 
-/** Voice SDK registration heartbeat window. Older than this is not Dialed. */
+/** Voice SDK registration heartbeat window. Incoming park does not require this. */
 export const VOICE_ACTIVE_WINDOW_MS = 45_000;
 
 export async function setClientVoiceActive(
@@ -373,6 +399,7 @@ export async function setClientVoiceActive(
   return (result.meta.changes ?? 0) > 0;
 }
 
+/** Presence helper. Incoming park does not Dial this list. */
 export async function listRingableIdentities(db: D1Database): Promise<string[]> {
   const cutoff = new Date(Date.now() - VOICE_ACTIVE_WINDOW_MS).toISOString();
   const result = await db
@@ -532,7 +559,7 @@ export type CallTransitionExtras = {
  * Legal inbound transitions on the parent `twilio_call_sid`:
  *   ringing     → in-progress | no-answer | canceled | voicemail
  *   no-answer   → voicemail     (only after a recording is stored)
- *   in-progress → completed     (bridged winner only; never voicemail/bot/sibling-cancel)
+ *   in-progress → completed     (bridged winner, or Answer Dial that never connected)
  *
  * Future: ringing → bot (Gemini). Not implemented; do not add a live handler yet.
  */

@@ -6,8 +6,11 @@ import {
   sendCallToVoicemail,
 } from "./call-actions";
 import {
+  DEFAULT_HOLD_MUSIC_URL,
+  HOLD_MUSIC_URL_MAX_LEN,
   getClientById,
   getConversation,
+  getHoldMusicUrl,
   getVoicemail,
   insertClient,
   insertMessage,
@@ -20,6 +23,7 @@ import {
   revokeClient,
   saveClientPush,
   setClientVoiceActive,
+  setHoldMusicUrl,
   syncSince,
   toCall,
   toClient,
@@ -84,6 +88,26 @@ function json(request: Request, data: unknown, status = 200): Response {
 
 function noContent(request: Request): Response {
   return withCors(request, new Response(null, { status: 204 }));
+}
+
+function parseHoldMusicUrl(raw: string): { ok: true; value: string } | { ok: false; error: string } {
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    return { ok: true, value: DEFAULT_HOLD_MUSIC_URL };
+  }
+  if (trimmed.length > HOLD_MUSIC_URL_MAX_LEN) {
+    return { ok: false, error: "Hold music URL is too long." };
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return { ok: false, error: "Hold music URL must be a valid http(s) URL." };
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    return { ok: false, error: "Hold music URL must be http or https." };
+  }
+  return { ok: true, value: parsed.href };
 }
 
 function asBool(value: unknown): boolean | undefined {
@@ -178,7 +202,8 @@ async function handleApi(
 
   try {
     if (method === "GET" && path === "/api/me") {
-      return json(request, toMe(user));
+      const holdMusicUrl = await getHoldMusicUrl(env.DB);
+      return json(request, toMe(user, holdMusicUrl));
     }
 
     if (method === "PUT" && path === "/api/me") {
@@ -188,6 +213,7 @@ async function handleApi(
         notifyCalls?: boolean;
         doNotRing?: boolean;
         ringTimeoutSec?: number;
+        holdMusicUrl?: string;
       }>(request);
       const patch: Parameters<typeof updateUser>[2] = {};
       if (body && typeof body === "object") {
@@ -215,9 +241,20 @@ async function handleApi(
         if ("ringTimeoutSec" in body && typeof body.ringTimeoutSec === "number" && Number.isFinite(body.ringTimeoutSec)) {
           patch.ringTimeoutSec = Math.max(1, Math.min(120, Math.round(body.ringTimeoutSec)));
         }
+        if ("holdMusicUrl" in body) {
+          if (typeof body.holdMusicUrl !== "string") {
+            return json(request, { error: "holdMusicUrl must be a string" }, 400);
+          }
+          const parsed = parseHoldMusicUrl(body.holdMusicUrl);
+          if (!parsed.ok) {
+            return json(request, { error: parsed.error }, 400);
+          }
+          await setHoldMusicUrl(env.DB, parsed.value);
+        }
       }
       const updated = await updateUser(env.DB, user.email, patch);
-      return json(request, toMe(updated));
+      const holdMusicUrl = await getHoldMusicUrl(env.DB);
+      return json(request, toMe(updated, holdMusicUrl));
     }
 
     if (method === "POST" && path === "/api/clients") {
@@ -359,7 +396,7 @@ async function handleApi(
       }
       const result =
         action === "answer"
-          ? await answerCall(env, sid, actor.client)
+          ? await answerCall(env, request, sid, actor.client)
           : action === "hangup"
             ? await hangupCall(env, sid, actor.client)
             : await sendCallToVoicemail(env, request, sid, actor.client);

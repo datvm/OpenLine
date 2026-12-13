@@ -1,5 +1,5 @@
 // Twilio Voice lives entirely in the browser. Never send MediaStream/PCM into WASM.
-// C# may only call: init, register, unregister, accept, ignore, hangup, mute, connect, destroy.
+// C# may only call: init, register, unregister, accept, armAutoAccept, disarmAutoAccept, ignore, hangup, mute, connect, destroy.
 // reject() is not a claiming action and is unused — End call hangs up everyone via the Worker.
 (function (global) {
   const voice = {
@@ -7,7 +7,9 @@
     _call: null,
     _dotnet: null,
     _identity: null,
-    _registering: null
+    _registering: null,
+    _autoAcceptNext: false,
+    _autoAcceptTimer: null
   };
 
   function invoke(method, ...args) {
@@ -80,6 +82,7 @@
         || '';
       const parentSid = customParam(call, 'parentCallSid') || customParam(call, 'ParentCallSid') || '';
       invoke('OnIncoming', String(from), String(parentSid));
+      acceptPending();
     });
 
     device.on('error', (err) => invoke('OnError', errorMessage(err)));
@@ -107,17 +110,48 @@
     } catch (_) { /* ignore */ }
   }
 
+  function clearAutoAccept() {
+    voice._autoAcceptNext = false;
+    if (voice._autoAcceptTimer) {
+      clearTimeout(voice._autoAcceptTimer);
+      voice._autoAcceptTimer = null;
+    }
+  }
+
+  function acceptPending() {
+    if (!voice._autoAcceptNext || !voice._call) return;
+    const status = typeof voice._call.status === 'function' ? voice._call.status() : 'pending';
+    if (status && status !== 'pending' && status !== 'ringing') return;
+    clearAutoAccept();
+    try {
+      voice._call.accept();
+    } catch (_) { /* ignore */ }
+  }
+
+  function armAutoAccept() {
+    voice._autoAcceptNext = true;
+    if (voice._autoAcceptTimer) clearTimeout(voice._autoAcceptTimer);
+    voice._autoAcceptTimer = setTimeout(clearAutoAccept, 25000);
+    acceptPending();
+  }
+
+  function disarmAutoAccept() {
+    clearAutoAccept();
+  }
+
   function accept() {
     voice._call?.accept();
   }
 
   function ignore() {
+    clearAutoAccept();
     try {
       voice._call?.ignore();
     } catch (_) { /* ignore */ }
   }
 
   function hangup() {
+    clearAutoAccept();
     try {
       voice._call?.disconnect();
     } catch (_) { /* ignore */ }
@@ -142,6 +176,7 @@
   }
 
   function destroy() {
+    clearAutoAccept();
     hangup();
     try {
       voice._device?.unregister();
@@ -160,6 +195,8 @@
     register,
     unregister,
     accept,
+    armAutoAccept,
+    disarmAutoAccept,
     ignore,
     hangup,
     mute,

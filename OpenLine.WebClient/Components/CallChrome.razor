@@ -24,7 +24,7 @@ else if (!string.IsNullOrEmpty(State.ActionNotice))
     <div class="banner banner-incoming" role="alert">
         <div>
             <div class="banner-kicker">Incoming call</div>
-            <div class="banner-title">@Display.Phone(State.Voice.IncomingFrom)</div>
+            <div class="banner-title">@Display.Phone(State.IncomingCallerDisplay)</div>
         </div>
         <div class="banner-actions">
             <button type="button" class="btn primary" @onclick="AnswerAsync">Answer</button>

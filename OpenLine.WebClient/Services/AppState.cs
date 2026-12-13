@@ -76,10 +76,40 @@ public sealed class AppState : IAsyncDisposable
 
     public CallDto? RingingCall =>
         Calls.FirstOrDefault(c =>
-            string.Equals(c.Status, "ringing", StringComparison.OrdinalIgnoreCase)
-            || string.Equals(c.Status, "queued", StringComparison.OrdinalIgnoreCase));
+            string.Equals(c.Direction, "inbound", StringComparison.OrdinalIgnoreCase)
+            && (string.Equals(c.Status, "ringing", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(c.Status, "queued", StringComparison.OrdinalIgnoreCase)));
 
-    public bool ShowIncoming => Voice.IsIncoming && IncomingStillClaimable();
+    public bool ShowIncoming
+    {
+        get
+        {
+            if (Voice.IsConnected || Voice.IsCalling)
+                return false;
+            if (Voice.IsIncoming)
+                return IncomingStillClaimable();
+            if (RingingCall is not null)
+                return IncomingStillClaimable();
+            return ClaimedInboundAwaitingAccept() is not null;
+        }
+    }
+
+    public string? IncomingCallerDisplay
+    {
+        get
+        {
+            if (!string.IsNullOrWhiteSpace(Voice.IncomingFrom)
+                && !Voice.IncomingFrom.StartsWith("client:", StringComparison.OrdinalIgnoreCase))
+            {
+                return Voice.IncomingFrom;
+            }
+
+            return IncomingSyncedCall()?.FromE164
+                ?? RingingCall?.FromE164
+                ?? ClaimedInboundAwaitingAccept()?.FromE164
+                ?? Voice.IncomingFrom;
+        }
+    }
 
     public IReadOnlyList<MessageDto> MessagesFor(string conversationId) =>
         _messages.Values
@@ -151,10 +181,12 @@ public sealed class AppState : IAsyncDisposable
             if (!Voice.IsRegistered)
                 return;
 
+            await Voice.ArmAutoAcceptAsync();
             var result = await _api.AnswerCallAsync(sid);
             ApplyCallAction(result);
             if (result.Conflict)
             {
+                await Voice.DisarmAutoAcceptAsync();
                 await IgnoreIncomingQuietlyAsync();
                 Notify();
                 return;
@@ -162,12 +194,11 @@ public sealed class AppState : IAsyncDisposable
 
             if (!result.Succeeded)
             {
+                await Voice.DisarmAutoAcceptAsync();
                 ActionError = result.Error ?? "Could not answer.";
                 Notify();
                 return;
             }
-
-            await Voice.AcceptAsync();
         }
         catch (Exception ex)
         {
@@ -706,10 +737,17 @@ public sealed class AppState : IAsyncDisposable
         return RingingCall;
     }
 
+    private CallDto? ClaimedInboundAwaitingAccept() =>
+        Calls.FirstOrDefault(c =>
+            string.Equals(c.Direction, "inbound", StringComparison.OrdinalIgnoreCase)
+            && string.Equals(c.Status, "in-progress", StringComparison.OrdinalIgnoreCase)
+            && string.Equals(c.AnsweredByIdentity, ClientIdentity, StringComparison.Ordinal));
+
     private string? IncomingParentSid() =>
         !string.IsNullOrEmpty(Voice.IncomingParentCallSid)
             ? Voice.IncomingParentCallSid
-            : RingingCall?.TwilioCallSid;
+            : RingingCall?.TwilioCallSid
+                ?? ClaimedInboundAwaitingAccept()?.TwilioCallSid;
 
     private void ApplyCallAction(CallActionResult result)
     {

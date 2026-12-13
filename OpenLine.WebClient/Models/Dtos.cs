@@ -8,14 +8,16 @@ public sealed record MeDto(
     bool NotifySms,
     bool NotifyCalls,
     bool DoNotRing,
-    int RingTimeoutSec);
+    int RingTimeoutSec,
+    string? HoldMusicUrl);
 
 public sealed record UpdateMeRequest(
     string? Name,
     bool? NotifySms,
     bool? NotifyCalls,
     bool? DoNotRing,
-    int? RingTimeoutSec);
+    int? RingTimeoutSec,
+    string? HoldMusicUrl);
 
 public sealed record RegisterClientRequest(string Label);
 

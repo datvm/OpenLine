@@ -117,6 +117,24 @@ Point the Twilio number and TwiML App at the Worker (custom domain, or a `worker
 
 HTTP method: **POST**. HTTP(S) is required; Twilio signatures are checked on every `/twilio/*` request.
 
+## Incoming calls (park then answer)
+
+PSTN inbound is **not** simulring. `POST /twilio/voice/incoming` inserts a `ringing` row, sends Web Push, and immediately returns TwiML that **parks** the caller on looping hold music. No Client is Dialed, and nobody being Voice-registered does **not** skip to voicemail — late-open browsers can still Answer from sync. Park does **not** use Conference, Enqueue, or a waiting room.
+
+```xml
+<Play loop="0">{holdMusicUrl}</Play>
+```
+
+Ring timeout is a `ctx.waitUntil` task (`scheduler.wait`, chunked at 30s so the isolate does not busy-spin). After `ring_timeout_sec`, if D1 is still `ringing`, the Worker claims `ringing` → `no-answer` and Twilio `calls(sid).update`s the parent with the same Say+Record TwiML as `mayRecordVoicemail` / `voicemailRecordTwiml`. If the row is already `in-progress`, `canceled`, or `voicemail`, the task does nothing.
+
+`/twilio/voice/dial-complete` is the Dial `action` after **Answer** (the winner is Dialed as one Client) and leftover Gather/Dial statuses from older park TwiML. If the row is still `ringing` → Say+Record voicemail. If already claimed → empty TwiML (do not kill Alice or an in-progress Record). Caller hangup uses the existing status callback.
+
+**Answer** is the only Dial. `POST /api/calls/:sid/answer` with `X-OpenLine-Client` claims `ringing` → `in-progress` for that identity (0 rows → 409, **no** Twilio update). On success the Worker updates the parent Call with `<Dial>` of **that one** Client (`answerOnBridge`, `timeout=20`, `action=dial-complete`, Client `statusCallback`, `<Parameter name="parentCallSid"/>`). The browser arms auto-accept for the next Twilio incoming (or `accept()`s if it is already present). If that Dial never connects, the action hangs up the parent.
+
+Hold music is household setting `settings.hold_music_url` (GET/PUT `/api/me` field `holdMusicUrl`). Default if empty: `https://s3.amazonaws.com/com.twilio.sounds.music/BusyStrings.mp3` (direct `audio/mpeg`). Must be a public http(s) URL Twilio can fetch.
+
+Presence/heartbeat (`voice_active_at`) can remain for other features; incoming **must not** require it.
+
 ## Call state machine
 
 The parent `calls` row is a **single-winner** state machine. Every transition is a conditional `UPDATE ... WHERE status IN (...)`; the first writer wins (`meta.changes > 0`). Losers fail closed: empty TwiML or 204, no `<Record>`, no R2, no push.
@@ -125,14 +143,12 @@ Inbound transitions:
 
 | From | To | When |
 | --- | --- | --- |
-| `ringing` | `in-progress` | First claiming **Answer** (`POST /api/calls/:sid/answer` and/or Client `answered`). A second client gets HTTP 409 and must not `accept()`. |
+| `ringing` | `in-progress` | First claiming **Answer** (`POST /api/calls/:sid/answer`). Worker then Dials only that Client. A second client gets HTTP 409 and must not `accept()`. |
 | `ringing` | `canceled` | First claiming **End call** (`POST /api/calls/:sid/hangup`) or the PSTN caller hung up. Twilio parent Call `Status=completed` (fallback `canceled`). No Record. |
-| `ringing` | `voicemail` | First claiming **Voicemail** (`POST /api/calls/:sid/voicemail`). Parent Call is updated with the same Say+Record TwiML as Dial timeout. |
-| `ringing` | `no-answer` | Dial timeout / busy / failed, or nobody Voice-registered to ring. Only the winner (or an already-missed / already-voicemail row) gets Say+Record. |
+| `ringing` | `voicemail` | First claiming **Voicemail** (`POST /api/calls/:sid/voicemail`). Parent Call is updated with Say+Record TwiML. |
+| `ringing` | `no-answer` | Park `waitUntil` timeout, leftover Dial/Gather complete while still ringing, or Dial no-answer/busy/failed. Only the winner (or an already-missed / already-voicemail row) gets Say+Record. |
 | `no-answer` | `voicemail` | After a recording is stored in R2. Hang-up with no message stays `no-answer`. |
-| `in-progress` | `completed` | Bridged call ended (winner's Client `completed`, Dial `completed`, parent status, or Alice hangup). |
-
-Presence: Twilio `<Dial><Client>` only includes identities with `voice_active_at` within the last 45 seconds (plus not revoked and user `do_not_ring=0`). If that list is empty, incoming TwiML goes **straight to `<Record>`** — no Dial.
+| `in-progress` | `completed` | Bridged call ended (winner's Client `completed`, Dial `completed`, parent status, or Alice hangup). Also if Answer Dial times out (device never `accept()`s) — Hangup parent, no voicemail. |
 
 Never: `in-progress` → voicemail / bot / canceled-by-sibling. Outbound Dial-complete does not take the inbound voicemail path. Client `statusCallbackEvent` stays `answered completed`; inbound child `canceled` / `no-answer` / `reject()` are ignored so Bob cannot end Alice's call. Bot handling is not implemented.
 
@@ -178,7 +194,7 @@ Confirm `observability.enabled` and `observability.traces.enabled` remain `true`
 
 | Method | Path | Notes |
 | --- | --- | --- |
-| GET/PUT | `/api/me` | Profile + notify / DND / ring timeout |
+| GET/PUT | `/api/me` | Profile + notify / DND / ring timeout / household `holdMusicUrl` |
 | POST/GET | `/api/clients` | Register / list household clients |
 | DELETE | `/api/clients/:id` | Revoke (`revoked_at`) |
 | PUT | `/api/clients/:id/push` | `{ endpoint, p256dh, auth }` |

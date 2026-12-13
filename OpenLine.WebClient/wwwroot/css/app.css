@@ -141,6 +141,17 @@ label.check input {
     width: 100%;
 }
 
+.btn.compact {
+    padding: 0.25rem 0.55rem;
+    font-size: 0.85rem;
+}
+
+.preset-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.4rem;
+}
+
 .app-shell {
     min-height: 100vh;
     display: flex;

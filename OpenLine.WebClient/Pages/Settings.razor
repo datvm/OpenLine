@@ -34,6 +34,17 @@
             Ring timeout (seconds)
             <input type="number" min="5" max="120" @bind="_ringTimeoutSec" />
         </label>
+        <label>
+            Hold music URL
+            <input type="url" @bind="_holdMusicUrl" placeholder="https://" autocomplete="off" />
+        </label>
+        <p class="muted">Public https audio that Twilio can fetch (mp3 or wav). Household-wide.</p>
+        <div class="preset-row" role="group" aria-label="Hold music presets">
+            @foreach (var preset in HoldMusicPresets)
+            {
+                <button type="button" class="btn compact" @onclick="() => _holdMusicUrl = preset.Url">@preset.Label</button>
+            }
+        </div>
         <button type="submit" class="btn primary">Save</button>
         @if (_saved)
         {
@@ -120,11 +131,19 @@
 </section>
 
 @code {
+    private static readonly (string Label, string Url)[] HoldMusicPresets =
+    [
+        ("Classical", "https://s3.amazonaws.com/com.twilio.sounds.music/BusyStrings.mp3"),
+        ("Waltz", "https://s3.amazonaws.com/com.twilio.sounds.music/ClockworkWaltz.mp3"),
+        ("Chopin", "https://s3.amazonaws.com/com.twilio.sounds.music/ith_chopin-15-2.mp3"),
+    ];
+
     private string _name = "";
     private bool _notifySms;
     private bool _notifyCalls;
     private bool _doNotRing;
     private int _ringTimeoutSec = 20;
+    private string _holdMusicUrl = HoldMusicPresets[0].Url;
     private bool _saved;
     private bool _hydrated;
 
@@ -158,6 +177,9 @@
         _notifyCalls = State.Me.NotifyCalls;
         _doNotRing = State.Me.DoNotRing;
         _ringTimeoutSec = State.Me.RingTimeoutSec == 0 ? 20 : State.Me.RingTimeoutSec;
+        _holdMusicUrl = string.IsNullOrWhiteSpace(State.Me.HoldMusicUrl)
+            ? HoldMusicPresets[0].Url
+            : State.Me.HoldMusicUrl;
         _hydrated = true;
     }
 
@@ -169,7 +191,8 @@
             NotifySms: _notifySms,
             NotifyCalls: _notifyCalls,
             DoNotRing: _doNotRing,
-            RingTimeoutSec: _ringTimeoutSec));
+            RingTimeoutSec: _ringTimeoutSec,
+            HoldMusicUrl: _holdMusicUrl));
         if (State.ActionError is null)
             _saved = true;
     }
