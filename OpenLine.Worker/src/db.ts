@@ -419,16 +419,28 @@ export async function listRingableIdentities(db: D1Database): Promise<string[]> 
   return result.results.map((row) => row.identity);
 }
 
-export async function listPushClients(db: D1Database): Promise<ClientRow[]> {
+export type PushClientRow = ClientRow & {
+  notify_sms: number;
+  notify_calls: number;
+  do_not_ring: number;
+};
+
+/** Push subscriptions joined to the owning user's notification prefs. */
+export async function listPushClients(db: D1Database): Promise<PushClientRow[]> {
   const result = await db
     .prepare(
-      `SELECT * FROM clients
-       WHERE revoked_at IS NULL
-         AND push_endpoint IS NOT NULL
-         AND push_p256dh IS NOT NULL
-         AND push_auth IS NOT NULL`,
+      `SELECT c.*,
+              u.notify_sms AS notify_sms,
+              u.notify_calls AS notify_calls,
+              u.do_not_ring AS do_not_ring
+       FROM clients c
+       JOIN users u ON u.email = c.user_email
+       WHERE c.revoked_at IS NULL
+         AND c.push_endpoint IS NOT NULL
+         AND c.push_p256dh IS NOT NULL
+         AND c.push_auth IS NOT NULL`,
     )
-    .all<ClientRow>();
+    .all<PushClientRow>();
   return result.results;
 }
 

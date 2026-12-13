@@ -30,6 +30,11 @@
             <input type="checkbox" @bind="_doNotRing" />
             Do not ring
         </label>
+        <p class="muted">
+            SMS push follows “Notify for SMS”. Call and voicemail push follow “Notify for calls”.
+            Do not ring, or turning off call notifications, mutes the incoming banner and call push
+            on your devices only. Everyone else in the household still rings.
+        </p>
         <label>
             Ring timeout (seconds)
             <input type="number" min="5" max="120" @bind="_ringTimeoutSec" />

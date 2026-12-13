@@ -86,13 +86,25 @@ public sealed class AppState : IAsyncDisposable
         {
             if (Voice.IsConnected || Voice.IsCalling)
                 return false;
+            // This device already answered; keep the banner so the Voice SDK leg can connect.
+            if (ClaimedInboundAwaitingAccept() is not null)
+                return true;
+            // Do not ring, or call notifications off: mute this user only.
+            if (IncomingMutedForThisUser)
+                return false;
             if (Voice.IsIncoming)
                 return IncomingStillClaimable();
             if (RingingCall is not null)
                 return IncomingStillClaimable();
-            return ClaimedInboundAwaitingAccept() is not null;
+            return false;
         }
     }
+
+    /// <summary>
+    /// Mutes the incoming banner on this user's devices. Other household members still ring.
+    /// </summary>
+    private bool IncomingMutedForThisUser =>
+        Me is { DoNotRing: true } || Me is { NotifyCalls: false };
 
     public string? IncomingCallerDisplay
     {
