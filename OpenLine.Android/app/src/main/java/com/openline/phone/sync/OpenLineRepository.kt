@@ -1,9 +1,12 @@
 package com.openline.phone.sync
 
+import android.Manifest
 import android.content.Context
+import android.content.pm.PackageManager
 import android.media.MediaPlayer
 import android.os.Build
 import android.telecom.DisconnectCause
+import androidx.core.content.ContextCompat
 import com.openline.phone.data.CallActionResult
 import com.openline.phone.data.ClientDevice
 import com.openline.phone.data.Conversation
@@ -111,40 +114,42 @@ class OpenLineRepository(private val app: Context) {
         session.saveAccess(baseUrl, accessId, accessSecret)
         _busy.value = true
         try {
-            val profile = api.getMe()
-            if (profile == null) {
-                _me.value = null
-                _banner.value = api.lastError ?: "Could not reach OpenLine."
-                _unreachable.value = api.lastError == "API unreachable"
-                return
-            }
-            _me.value = profile
-            _unreachable.value = false
-            if (session.clientIdentity.isNullOrBlank()) {
-                val label = "Android · ${Build.MODEL}".take(80)
-                val created = api.registerClient(label)
-                if (created == null || created.identity.isBlank()) {
-                    _banner.value = api.lastError ?: "Could not register this phone."
-                    return
+            withContext(Dispatchers.IO) {
+                val profile = api.getMe()
+                if (profile == null) {
+                    _me.value = null
+                    _banner.value = api.lastError ?: "Could not reach OpenLine."
+                    _unreachable.value = api.lastError == "API unreachable"
+                    return@withContext
                 }
-                session.clientId = created.id
-                session.clientIdentity = created.identity
+                _me.value = profile
+                _unreachable.value = false
+                if (session.clientIdentity.isNullOrBlank()) {
+                    val label = "Android · ${Build.MODEL}".take(80)
+                    val created = api.registerClient(label)
+                    if (created == null || created.identity.isBlank()) {
+                        _banner.value = api.lastError ?: "Could not register this phone."
+                        return@withContext
+                    }
+                    session.clientId = created.id
+                    session.clientIdentity = created.identity
+                }
+                session.listeningEnabled = true
+                RingService.start(app)
+                ensureVoice()
+                syncOnce()
+                loadDevices()
+                _banner.value = voice.ui.value.error
             }
-            session.listeningEnabled = true
-            RingService.start(app)
-            ensureVoice()
-            syncOnce()
-            loadDevices()
-            _banner.value = voice.ui.value.error
         } finally {
             _busy.value = false
         }
     }
 
-    suspend fun ensureVoice(): Boolean {
+    suspend fun ensureVoice(): Boolean = withContext(Dispatchers.IO) {
         val ok = voice.ensureRegistered()
         if (ok) session.clientId?.let { api.voiceActive(it, true) }
-        return ok
+        ok
     }
 
     fun setListening(enabled: Boolean) {
@@ -154,13 +159,17 @@ class OpenLineRepository(private val app: Context) {
             scope.launch { ensureVoice() }
         } else {
             RingService.stop(app)
-            scope.launch { session.clientId?.let { api.voiceActive(it, false) } }
+            scope.launch(Dispatchers.IO) {
+                session.clientId?.let { api.voiceActive(it, false) }
+            }
         }
     }
 
     suspend fun syncOnce() {
         if (!session.hasAccess()) return
-        syncGate.withLock { syncOnceLocked() }
+        withContext(Dispatchers.IO) {
+            syncGate.withLock { syncOnceLocked() }
+        }
     }
 
     private suspend fun syncOnceLocked() {
@@ -185,6 +194,12 @@ class OpenLineRepository(private val app: Context) {
         _busy.value = true
         _banner.value = null
         try {
+            if (!hasMicrophone()) {
+                _banner.value = "Allow the microphone to answer."
+                val from = _callList.value.firstOrNull { it.twilioCallSid == sid }?.fromE164
+                withContext(Dispatchers.Main) { IncomingAlerts.show(app, sid, from) }
+                return@withContext
+            }
             if (!voice.ensureRegistered()) {
                 _banner.value = voice.ui.value.error ?: "This phone is not registered for calls."
                 return@withContext
@@ -266,11 +281,12 @@ class OpenLineRepository(private val app: Context) {
         _busy.value = true
         _banner.value = null
         try {
-            if (!ensureVoice()) {
+            val ready = ensureVoice()
+            if (!ready) {
                 _banner.value = voice.ui.value.error ?: "This phone is not registered for calls."
                 return
             }
-            voice.connect(e164)
+            withContext(Dispatchers.Main) { voice.connect(e164) }
         } finally {
             _busy.value = false
         }
@@ -398,6 +414,9 @@ class OpenLineRepository(private val app: Context) {
         }
         TelecomBridge.finish(DisconnectCause.CANCELED)
     }
+
+    private fun hasMicrophone(): Boolean =
+        ContextCompat.checkSelfPermission(app, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
 
     private fun isRinging(call: HouseholdCall): Boolean =
         PhoneFormat.isInbound(call.direction) && (call.status == "ringing" || call.status == "queued")

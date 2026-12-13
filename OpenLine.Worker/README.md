@@ -49,6 +49,7 @@ npx wrangler secret put TWILIO_API_KEY
 npx wrangler secret put TWILIO_API_SECRET
 npx wrangler secret put TWILIO_TWIML_APP_SID
 npx wrangler secret put TWILIO_PHONE_NUMBER
+npx wrangler secret put TWILIO_PUSH_CREDENTIAL_SID
 npx wrangler secret put VAPID_PUBLIC_KEY
 npx wrangler secret put VAPID_PRIVATE_KEY
 npx wrangler secret put VAPID_SUBJECT
@@ -62,6 +63,7 @@ npx wrangler secret put GEMINI_API_KEY
 | `TWILIO_API_KEY` / `TWILIO_API_SECRET` | API Key SID + secret used to sign Voice Access Tokens |
 | `TWILIO_TWIML_APP_SID` | TwiML App SID (`APxxxxxxxx`) whose Voice URL is `/twilio/voice/outbound` |
 | `TWILIO_PHONE_NUMBER` | E.164, e.g. `+15551234567` |
+| `TWILIO_PUSH_CREDENTIAL_SID` | Twilio Push Credential SID (`CRxxxxxxxx`) for Android FCM CallInvites. Optional for the browser. See `OpenLine.Android/README.md`. |
 | `VAPID_PUBLIC_KEY` | URL-safe base64 uncompressed P-256 public key (65 bytes) |
 | `VAPID_PRIVATE_KEY` | URL-safe base64 32-byte private scalar (`d`) |
 | `VAPID_SUBJECT` | `mailto:you@example.com` |
@@ -247,7 +249,7 @@ Secrets (production Worker `openline`). Confirm names before cutover. Run `secre
 npx wrangler secret list
 ```
 
-Required names: `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_API_KEY`, `TWILIO_API_SECRET`, `TWILIO_TWIML_APP_SID`, `TWILIO_PHONE_NUMBER`, `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT`, `GEMINI_API_KEY`.
+Required names: `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_API_KEY`, `TWILIO_API_SECRET`, `TWILIO_TWIML_APP_SID`, `TWILIO_PHONE_NUMBER`, `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT`, `GEMINI_API_KEY`. Optional: `TWILIO_PUSH_CREDENTIAL_SID` (Android FCM).
 
 Ship Worker + UI:
 

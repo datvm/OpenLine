@@ -4,6 +4,8 @@ import android.content.Context
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import com.openline.phone.OpenLineApp
 import com.openline.phone.data.OpenLineApi
 import com.twilio.voice.Call
@@ -54,6 +56,8 @@ class VoiceController(
     private var fcmToken: String? = null
     private var registered = false
     private var activeCall: Call? = null
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val inviteLock = Any()
     private var pendingInvite: CallInvite? = null
     private var autoAcceptUntil: Long = 0
 
@@ -97,14 +101,16 @@ class VoiceController(
 
     private val messageListener = object : MessageListener {
         override fun onCallInvite(callInvite: CallInvite) {
-            pendingInvite = callInvite
+            synchronized(inviteLock) { pendingInvite = callInvite }
             publish(_ui.value.copy(peer = displayFrom(callInvite.from), error = null))
             acceptPending()
         }
 
         override fun onCancelledCallInvite(cancelledCallInvite: CancelledCallInvite, callException: CallException?) {
-            if (pendingInvite?.callSid == cancelledCallInvite.callSid) {
-                pendingInvite = null
+            synchronized(inviteLock) {
+                if (pendingInvite?.callSid == cancelledCallInvite.callSid) {
+                    pendingInvite = null
+                }
             }
             if (activeCall == null) {
                 publish(_ui.value.copy(calling = false, error = callException?.message))
@@ -156,14 +162,19 @@ class VoiceController(
     }
 
     fun armAutoAccept() {
-        autoAcceptUntil = System.currentTimeMillis() + AUTO_ACCEPT_MS
+        synchronized(inviteLock) {
+            autoAcceptUntil = System.currentTimeMillis() + AUTO_ACCEPT_MS
+        }
         acceptPending()
     }
 
     fun disarmAndRejectPending() {
-        autoAcceptUntil = 0
-        val invite = pendingInvite
-        pendingInvite = null
+        val invite = synchronized(inviteLock) {
+            autoAcceptUntil = 0
+            val current = pendingInvite
+            pendingInvite = null
+            current
+        }
         if (invite != null) {
             runCatching { invite.reject(app) }
         }
@@ -187,9 +198,12 @@ class VoiceController(
     }
 
     fun disconnect() {
-        autoAcceptUntil = 0
-        val invite = pendingInvite
-        pendingInvite = null
+        val invite = synchronized(inviteLock) {
+            autoAcceptUntil = 0
+            val current = pendingInvite
+            pendingInvite = null
+            current
+        }
         if (invite != null) {
             runCatching { invite.reject(app) }
         }
@@ -241,16 +255,22 @@ class VoiceController(
     }
 
     private fun acceptPending() {
-        val invite = pendingInvite ?: return
-        if (System.currentTimeMillis() >= autoAcceptUntil) return
-        autoAcceptUntil = 0
-        pendingInvite = null
-        try {
-            activeCall = invite.accept(app, callListener)
-            publish(_ui.value.copy(calling = true, peer = displayFrom(invite.from)))
-        } catch (error: SecurityException) {
-            publish(_ui.value.copy(error = "Microphone permission is required."))
+        val invite = synchronized(inviteLock) {
+            val current = pendingInvite ?: return
+            if (System.currentTimeMillis() >= autoAcceptUntil) return
+            autoAcceptUntil = 0
+            pendingInvite = null
+            current
         }
+        val accept = Runnable {
+            try {
+                activeCall = invite.accept(app, callListener)
+                publish(_ui.value.copy(calling = true, peer = displayFrom(invite.from)))
+            } catch (error: SecurityException) {
+                publish(_ui.value.copy(error = "Microphone permission is required."))
+            }
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) accept.run() else mainHandler.post(accept)
     }
 
     private suspend fun register(token: String, fcm: String): Boolean =

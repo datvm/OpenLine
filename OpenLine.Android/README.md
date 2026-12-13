@@ -25,11 +25,21 @@ Answer does three things, in order:
 
 End call while ringing is `POST /api/calls/:sid/hangup`. Voicemail is `POST /api/calls/:sid/voicemail`. Outbound calls use `Voice.connect` with `To` set to an E.164 number, the same TwiML App path as the browser.
 
-## Firebase
+## Firebase and the Twilio push credential
 
-Twilio delivers the media-leg invite through FCM. Copy `google-services.json` from the Firebase project whose server key is the Twilio Voice push credential into `OpenLine.Android/app/`. The file is gitignored. Without it the project still compiles, SMS and history work, and Answer refuses to claim the call because this phone could not register for audio.
+Twilio delivers the media-leg `CallInvite` only through FCM, and only if the voice token's `VoiceGrant` includes `pushCredentialSid`. Without that SID, Answer can claim the call and then the Dial times out with no audio.
 
-Rebuild after adding the file. Allow full-screen intents and unrestricted battery use so a locked phone can ring.
+1. In Firebase, add an Android app with package `com.openline.phone` and download `google-services.json` into `OpenLine.Android/app/`. The file is gitignored. The project still compiles without it; SMS and history work, and Answer will not claim a call this phone cannot register for audio.
+2. In Firebase Project settings → Service accounts, generate a new private key (JSON). That is the FCM v1 credential.
+3. In the Twilio console, open **Voice → Manage → Push credentials**, create an **FCM** credential, and upload that service-account JSON. Copy the Credential SID (`CRxxxxxxxx`).
+4. Give it to the Worker (the browser ignores it):
+
+```bash
+cd OpenLine.Worker
+npx wrangler secret put TWILIO_PUSH_CREDENTIAL_SID
+```
+
+For local `wrangler dev`, put the same name in `.dev.vars`. Rebuild the app after adding `google-services.json`. Allow full-screen intents, the microphone, and unrestricted battery use so a locked phone can ring. The notification and lock-screen Answer actions ask for the microphone before they claim the call.
 
 ## Build
 

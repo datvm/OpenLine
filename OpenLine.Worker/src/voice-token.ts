@@ -30,9 +30,13 @@ export async function issueVoiceToken(
   }
 
   const AccessToken = twilio.jwt.AccessToken;
+  // Android Voice SDK only receives CallInvites over FCM when the grant names a
+  // Twilio Push Credential (CR…). The browser SDK ignores this field.
+  const pushCredentialSid = env.TWILIO_PUSH_CREDENTIAL_SID?.trim();
   const voiceGrant = new AccessToken.VoiceGrant({
     outgoingApplicationSid: twimlAppSid,
     incomingAllow: true,
+    ...(pushCredentialSid ? { pushCredentialSid } : {}),
   });
   const token = new AccessToken(accountSid, apiKey, apiSecret, {
     identity: client.identity,

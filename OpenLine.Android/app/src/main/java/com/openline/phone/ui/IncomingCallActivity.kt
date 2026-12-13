@@ -84,7 +84,13 @@ private fun IncomingScreen(
 
     LaunchedEffect(initialAuto, sid) {
         when (initialAuto) {
-            "answer" -> repository.answer(sid)
+            "answer" -> {
+                val granted = ContextCompat.checkSelfPermission(
+                    context,
+                    Manifest.permission.RECORD_AUDIO,
+                ) == PackageManager.PERMISSION_GRANTED
+                if (granted) repository.answer(sid) else mic.launch(Manifest.permission.RECORD_AUDIO)
+            }
             "decline" -> repository.decline(sid)
             "voicemail" -> repository.sendToVoicemail(sid)
         }

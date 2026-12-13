@@ -12,6 +12,8 @@ interface __BaseEnv_Env {
 	TWILIO_API_SECRET: string;
 	TWILIO_TWIML_APP_SID: string;
 	TWILIO_PHONE_NUMBER: string;
+	/** Twilio Push Credential SID (CR…) so Android FCM can deliver Voice CallInvites. Optional for the browser. */
+	TWILIO_PUSH_CREDENTIAL_SID?: string;
 	VAPID_PUBLIC_KEY: string;
 	VAPID_PRIVATE_KEY: string;
 	VAPID_SUBJECT: string;
@@ -28,7 +30,7 @@ type StringifyValues<EnvType extends Record<string, unknown>> = {
 	[Binding in keyof EnvType]: EnvType[Binding] extends string ? EnvType[Binding] : string;
 };
 declare namespace NodeJS {
-	interface ProcessEnv extends StringifyValues<Pick<Cloudflare.Env, "POLICY_AUD" | "TEAM_DOMAIN" | "TWILIO_ACCOUNT_SID" | "TWILIO_AUTH_TOKEN" | "TWILIO_API_KEY" | "TWILIO_API_SECRET" | "TWILIO_TWIML_APP_SID" | "TWILIO_PHONE_NUMBER" | "VAPID_PUBLIC_KEY" | "VAPID_PRIVATE_KEY" | "VAPID_SUBJECT" | "GEMINI_API_KEY">> {}
+	interface ProcessEnv extends StringifyValues<Pick<Cloudflare.Env, "POLICY_AUD" | "TEAM_DOMAIN" | "TWILIO_ACCOUNT_SID" | "TWILIO_AUTH_TOKEN" | "TWILIO_API_KEY" | "TWILIO_API_SECRET" | "TWILIO_TWIML_APP_SID" | "TWILIO_PHONE_NUMBER" | "TWILIO_PUSH_CREDENTIAL_SID" | "VAPID_PUBLIC_KEY" | "VAPID_PRIVATE_KEY" | "VAPID_SUBJECT" | "GEMINI_API_KEY">> {}
 }
 declare module "*.txt" {
 	const value: string;
