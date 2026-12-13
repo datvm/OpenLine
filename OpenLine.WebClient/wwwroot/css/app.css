@@ -232,6 +232,20 @@ label.check input {
     background: var(--incoming-bg);
 }
 
+.banner-bot {
+    background: #e7f0f4;
+    align-items: flex-start;
+}
+
+.transcript {
+    margin: 0.35rem 0 0;
+    padding: 0;
+    list-style: none;
+    max-height: 6.5rem;
+    overflow: auto;
+    font-size: 0.85rem;
+}
+
 .banner-incall {
     background: var(--incall-bg);
     color: var(--incall-text);

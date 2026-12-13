@@ -1,7 +1,10 @@
+import { conversationRelayTwimlXml } from "./conversation-relay";
 import {
+  claimBotCall,
   claimRingingCall,
   getCallByTwilioSid,
   getClientByIdentity,
+  getUser,
   nowIso,
   toCall,
   transitionCall,
@@ -13,8 +16,10 @@ import {
   originOf,
   redirectCallToDialClient,
   redirectCallToVoicemail,
+  replaceCallTwiml,
   VOICEMAIL_PROMPT,
 } from "./twilio";
+import { resolveAgentScript } from "./voice-agent";
 
 export type CallActionBody = {
   status: number;
@@ -92,6 +97,10 @@ export async function answerCall(
     return conflict(call, "Only inbound calls can be answered this way.");
   }
 
+  if (call.status === "bot") {
+    return takeOverBotCall(env, request, call, actor);
+  }
+
   if (call.status !== "ringing") {
     return conflict(call, "Call is no longer ringing.");
   }
@@ -103,27 +112,7 @@ export async function answerCall(
     return conflict(current, "Call was already handled.");
   }
 
-  const dialed = await redirectCallToDialClient(env, call.twilio_call_sid, originOf(request, env), actor.identity);
-  if (!dialed) {
-    const endedAt = nowIso();
-    await transitionCall(env.DB, call.twilio_call_sid, ["in-progress"], "completed", {
-      updatedAt: endedAt,
-      endedAt,
-    });
-    await hangupTwilioCall(env, call.twilio_call_sid);
-    return { status: 502, body: { error: "Could not connect the call." } };
-  }
-
-  const updated = await getCallByTwilioSid(env.DB, sid);
-  return okCall(
-    updated ??
-      claimedRow(call, {
-        status: "in-progress",
-        answered_by_email: actor.user_email,
-        answered_by_identity: actor.identity,
-        updated_at: now,
-      }),
-  );
+  return connectClient(env, request, call, actor, now);
 }
 
 export async function hangupCall(env: Env, sid: string, actor: ClientRow): Promise<CallActionBody> {
@@ -134,8 +123,8 @@ export async function hangupCall(env: Env, sid: string, actor: ClientRow): Promi
 
   const now = nowIso();
 
-  if (call.status === "ringing") {
-    const claimed = await transitionCall(env.DB, call.twilio_call_sid, ["ringing"], "canceled", {
+  if (call.status === "bot" || call.status === "ringing") {
+    const claimed = await transitionCall(env.DB, call.twilio_call_sid, [call.status], "canceled", {
       updatedAt: now,
       endedAt: now,
       answeredByEmail: actor.user_email,
@@ -214,4 +203,115 @@ export async function sendCallToVoicemail(
   );
 }
 
-// Future: POST /api/calls/:sid/bot — claim ringing → bot, then Gemini. Not implemented.
+async function connectClient(
+  env: Env,
+  request: Request,
+  call: CallRow,
+  actor: ClientRow,
+  now: string,
+): Promise<CallActionBody> {
+  const dialed = await redirectCallToDialClient(env, call.twilio_call_sid, originOf(request, env), actor.identity);
+  if (!dialed) {
+    const endedAt = nowIso();
+    await transitionCall(env.DB, call.twilio_call_sid, ["in-progress"], "completed", {
+      updatedAt: endedAt,
+      endedAt,
+    });
+    await hangupTwilioCall(env, call.twilio_call_sid);
+    return { status: 502, body: { error: "Could not connect the call." } };
+  }
+
+  const updated = await getCallByTwilioSid(env.DB, call.twilio_call_sid);
+  return okCall(
+    updated ??
+      claimedRow(call, {
+        status: "in-progress",
+        answered_by_email: actor.user_email,
+        answered_by_identity: actor.identity,
+        updated_at: now,
+      }),
+  );
+}
+
+/** Swap ConversationRelay for a Dial of this Client. The PSTN CallSid stays. */
+async function takeOverBotCall(
+  env: Env,
+  request: Request,
+  call: CallRow,
+  actor: ClientRow,
+): Promise<CallActionBody> {
+  const now = nowIso();
+  const claimed = await transitionCall(env.DB, call.twilio_call_sid, ["bot"], "in-progress", {
+    updatedAt: now,
+    answeredByEmail: actor.user_email,
+    answeredByIdentity: actor.identity,
+  });
+  if (!claimed) {
+    const current = (await getCallByTwilioSid(env.DB, call.twilio_call_sid)) ?? call;
+    return conflict(current, "Call was already handled.");
+  }
+  return connectClient(env, request, call, actor, now);
+}
+
+/**
+ * First writer wins: ringing → bot, then Twilio ConversationRelay on the parent
+ * Call. Speech stays on Twilio. The Worker answers text prompts with Gemini.
+ */
+export async function handCallToBot(
+  env: Env,
+  request: Request,
+  sid: string,
+  actor: ClientRow,
+): Promise<CallActionBody> {
+  const call = await getCallByTwilioSid(env.DB, sid);
+  if (!call) {
+    return notFound();
+  }
+
+  if (call.status === "bot" && call.answered_by_identity === actor.identity) {
+    return okCall(call);
+  }
+
+  if (call.direction !== "inbound") {
+    return conflict(call, "Only inbound calls can be handed to the assistant.");
+  }
+
+  if (call.status !== "ringing") {
+    return conflict(call, "Call is no longer ringing.");
+  }
+
+  const now = nowIso();
+  const claimed = await claimBotCall(env.DB, call.twilio_call_sid, actor.user_email, actor.identity, now);
+  if (!claimed) {
+    const current = (await getCallByTwilioSid(env.DB, sid)) ?? call;
+    return conflict(current, "Call was already handled.");
+  }
+
+  const user = await getUser(env.DB, actor.user_email);
+  const script = resolveAgentScript(user?.name ?? null, user?.agent_prompt ?? null);
+  const redirected = await replaceCallTwiml(
+    env,
+    call.twilio_call_sid,
+    conversationRelayTwimlXml(originOf(request, env), call.twilio_call_sid, script.greeting),
+  );
+  if (!redirected) {
+    const endedAt = nowIso();
+    await transitionCall(env.DB, call.twilio_call_sid, ["bot"], "completed", {
+      updatedAt: endedAt,
+      endedAt,
+    });
+    await hangupTwilioCall(env, call.twilio_call_sid);
+    return { status: 502, body: { error: "Could not start the assistant." } };
+  }
+
+  const updated = await getCallByTwilioSid(env.DB, sid);
+  return okCall(
+    updated ??
+      claimedRow(call, {
+        status: "bot",
+        answered_by_email: actor.user_email,
+        answered_by_identity: actor.identity,
+        updated_at: now,
+      }),
+  );
+}

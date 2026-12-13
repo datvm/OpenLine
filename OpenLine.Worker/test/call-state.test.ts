@@ -101,7 +101,17 @@ function testEnv(db: D1Database, vapid: { publicKey: string; privateKey: string 
     VAPID_PUBLIC_KEY: vapid.publicKey,
     VAPID_PRIVATE_KEY: vapid.privateKey,
     VAPID_SUBJECT: "mailto:openline@example.com",
+    GEMINI_API_KEY: "",
   };
+}
+
+function idleCtx(): ExecutionContext {
+  return {
+    waitUntil(promise: Promise<unknown>) {
+      void promise;
+    },
+    passThroughOnException() {},
+  } as ExecutionContext;
 }
 
 function waitGate(): WaitGate {
@@ -178,6 +188,10 @@ async function insertClient(
   identity: string,
   push?: { p256dh: string; auth: string },
 ): Promise<ClientRow> {
+  await db
+    .prepare(`INSERT OR IGNORE INTO users (email, created_at) VALUES (?, ?)`)
+    .bind(email, "2026-12-13T00:00:00.000Z")
+    .run();
   await db
     .prepare(
       `INSERT INTO clients (
@@ -525,7 +539,9 @@ describe("dial-complete and sibling client legs", () => {
       env,
       { CallSid: "CA_out", DialCallStatus: "no-answer" },
     );
-    expect(await done.text()).toBe('<?xml version="1.0" encoding="UTF-8"?><Response></Response>');
+    const noAnswerXml = await done.text();
+    expect(noAnswerXml).toContain("<Hangup/>");
+    expect(noAnswerXml).not.toContain("<Record");
     const call = await getCallByTwilioSid(db, "CA_out");
     expect(call?.status).toBe("no-answer");
     expect(call?.ended_at).toBeTruthy();
@@ -537,7 +553,7 @@ describe("dial-complete and sibling client legs", () => {
       { CallSid: "CA_out_done", DialCallStatus: "completed", DialCallDuration: "12" },
     );
     expect(await completed.text()).not.toContain("<Record");
-    expect((await getCallByTwilioSid(db, "CA_out_done"))?.status).toBe("ringing");
+    expect((await getCallByTwilioSid(db, "CA_out_done"))?.status).toBe("completed");
   });
 
   it("records an inbound Dial-complete only while the parent is still ringing", async () => {
@@ -572,7 +588,7 @@ describe("dial-complete and sibling client legs", () => {
     expect(await claimRingingCall(db, sid, "alice@example.com", "alice_phone", "2026-12-13T00:00:03.000Z")).toBe(true);
 
     for (const status of ["canceled", "no-answer", "completed"]) {
-      const response = await handleVoiceStatus(env, {
+      const response = await handleVoiceStatus(env, idleCtx(), {
         ParentCallSid: sid,
         CallSid: `CA_child_${status}`,
         CallStatus: status,
@@ -586,7 +602,7 @@ describe("dial-complete and sibling client legs", () => {
       expect(call?.ended_at).toBeNull();
     }
 
-    const bobAnswers = await handleVoiceStatus(env, {
+    const bobAnswers = await handleVoiceStatus(env, idleCtx(), {
       ParentCallSid: sid,
       CallSid: "CA_child_bob_answer",
       CallStatus: "in-progress",
@@ -595,7 +611,7 @@ describe("dial-complete and sibling client legs", () => {
     expect(bobAnswers.status).toBe(204);
     expect((await getCallByTwilioSid(db, sid))?.answered_by_identity).toBe("alice_phone");
 
-    const aliceEnds = await handleVoiceStatus(env, {
+    const aliceEnds = await handleVoiceStatus(env, idleCtx(), {
       ParentCallSid: sid,
       CallSid: "CA_child_alice",
       CallStatus: "completed",

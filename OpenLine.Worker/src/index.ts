@@ -1,17 +1,21 @@
 import { requireUser } from "./auth";
 import {
   answerCall,
+  handCallToBot,
   hangupCall,
   requireActingClient,
   sendCallToVoicemail,
 } from "./call-actions";
+import { handleConversationRelaySocket, handleRelayAction } from "./conversation-relay";
 import {
   DEFAULT_HOLD_MUSIC_URL,
   HOLD_MUSIC_URL_MAX_LEN,
+  getCallByTwilioSid,
   getClientById,
   getConversation,
   getHoldMusicUrl,
   getVoicemail,
+  listAgentTurns,
   insertClient,
   insertMessage,
   listCalls,
@@ -25,6 +29,7 @@ import {
   setClientVoiceActive,
   setHoldMusicUrl,
   syncSince,
+  toAgentTurn,
   toCall,
   toClient,
   toConversation,
@@ -46,6 +51,7 @@ import {
   sendSms,
   verifyTwilioSignature,
 } from "./twilio";
+import { AGENT_PROMPT_MAX_LEN } from "./voice-agent";
 import { issueVoiceToken } from "./voice-token";
 
 const LOCAL_ORIGIN = /^https?:\/\/(localhost|127\.0\.0\.1):(5\d{3}|7\d{3})$/;
@@ -152,6 +158,10 @@ async function handleTwilio(
   ctx: ExecutionContext,
   path: string,
 ): Promise<Response> {
+  if (path === "/twilio/voice/relay") {
+    return handleConversationRelaySocket(request, env, ctx);
+  }
+
   if (request.method !== "POST") {
     return new Response("Method Not Allowed", { status: 405, headers: { Allow: "POST" } });
   }
@@ -169,7 +179,9 @@ async function handleTwilio(
     case "/twilio/voice/dial-complete":
       return handleDialComplete(request, env, params);
     case "/twilio/voice/status":
-      return handleVoiceStatus(env, params);
+      return handleVoiceStatus(env, ctx, params);
+    case "/twilio/voice/relay-action":
+      return handleRelayAction(env, ctx, params);
     case "/twilio/voice/recording":
       return handleRecording(env, ctx, params);
     case "/twilio/voice/outbound":
@@ -214,6 +226,7 @@ async function handleApi(
         doNotRing?: boolean;
         ringTimeoutSec?: number;
         holdMusicUrl?: string;
+        agentPrompt?: string | null;
       }>(request);
       const patch: Parameters<typeof updateUser>[2] = {};
       if (body && typeof body === "object") {
@@ -240,6 +253,16 @@ async function handleApi(
         }
         if ("ringTimeoutSec" in body && typeof body.ringTimeoutSec === "number" && Number.isFinite(body.ringTimeoutSec)) {
           patch.ringTimeoutSec = Math.max(1, Math.min(120, Math.round(body.ringTimeoutSec)));
+        }
+        if ("agentPrompt" in body) {
+          if (body.agentPrompt !== null && typeof body.agentPrompt !== "string") {
+            return json(request, { error: "agentPrompt must be a string" }, 400);
+          }
+          const value = (body.agentPrompt ?? "").trim();
+          if (value.length > AGENT_PROMPT_MAX_LEN) {
+            return json(request, { error: "Agent prompt is too long." }, 400);
+          }
+          patch.agentPrompt = value.length === 0 ? null : value;
         }
         if ("holdMusicUrl" in body) {
           if (typeof body.holdMusicUrl !== "string") {
@@ -386,7 +409,18 @@ async function handleApi(
       return json(request, { calls: calls.map(toCall) });
     }
 
-    const callActionMatch = path.match(/^\/api\/calls\/([^/]+)\/(answer|hangup|voicemail)$/);
+    const transcriptMatch = path.match(/^\/api\/calls\/([^/]+)\/transcript$/);
+    if (method === "GET" && transcriptMatch) {
+      const sid = decodeURIComponent(transcriptMatch[1]);
+      const call = await getCallByTwilioSid(env.DB, sid);
+      if (!call) {
+        return json(request, { error: "Not found" }, 404);
+      }
+      const turns = await listAgentTurns(env.DB, call.id);
+      return json(request, { turns: turns.map(toAgentTurn) });
+    }
+
+    const callActionMatch = path.match(/^\/api\/calls\/([^/]+)\/(answer|hangup|voicemail|bot)$/);
     if (method === "POST" && callActionMatch) {
       const sid = decodeURIComponent(callActionMatch[1]);
       const action = callActionMatch[2];
@@ -399,7 +433,9 @@ async function handleApi(
           ? await answerCall(env, request, sid, actor.client)
           : action === "hangup"
             ? await hangupCall(env, sid, actor.client)
-            : await sendCallToVoicemail(env, request, sid, actor.client);
+            : action === "bot"
+              ? await handCallToBot(env, request, sid, actor.client)
+              : await sendCallToVoicemail(env, request, sid, actor.client);
       return json(request, result.body, result.status);
     }
 

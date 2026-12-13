@@ -107,6 +107,8 @@ public static class Display
     {
         if (string.IsNullOrWhiteSpace(status))
             return "";
+        if (string.Equals(status, "bot", StringComparison.OrdinalIgnoreCase))
+            return "Assistant";
         return status.Replace('-', ' ');
     }
 }

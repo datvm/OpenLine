@@ -28,6 +28,7 @@ else if (!string.IsNullOrEmpty(State.ActionNotice))
         </div>
         <div class="banner-actions">
             <button type="button" class="btn primary" @onclick="AnswerAsync">Answer</button>
+            <button type="button" class="btn" @onclick="AssistantAsync">Assistant</button>
             <button type="button" class="btn danger" @onclick="EndCallAsync">End call</button>
             <button type="button" class="btn" @onclick="VoicemailAsync">Voicemail</button>
         </div>
@@ -54,6 +55,34 @@ else if (State.Voice.IsConnected || State.Voice.IsCalling)
                 </button>
             }
             <button type="button" class="btn danger" @onclick="HangupAsync">Hang up</button>
+        </div>
+    </div>
+}
+else if (State.BotCall is { } bot)
+{
+    <div class="banner banner-bot" role="status">
+        <div>
+            <div class="banner-kicker">Assistant is on this call</div>
+            <div class="banner-title">@Display.Phone(bot.FromE164)</div>
+            <div class="muted">
+                Handed off by @(bot.AnsweredByEmail ?? "someone in the household"). Take over keeps the caller on the line.
+            </div>
+            @if (State.BotTranscript.Count > 0)
+            {
+                <ul class="transcript">
+                    @foreach (var turn in State.BotTranscript)
+                    {
+                        <li>
+                            <span class="muted">@(string.Equals(turn.Role, "agent", StringComparison.OrdinalIgnoreCase) ? "Assistant" : "Caller"):</span>
+                            @turn.Text
+                        </li>
+                    }
+                </ul>
+            }
+        </div>
+        <div class="banner-actions">
+            <button type="button" class="btn primary" @onclick="TakeOverAsync">Take over</button>
+            <button type="button" class="btn danger" @onclick="EndBotAsync">End call</button>
         </div>
     </div>
 }
@@ -86,6 +115,12 @@ else if (State.RemoteActiveCall is { } remote)
     private void OnChanged() => InvokeAsync(StateHasChanged);
 
     private Task AnswerAsync() => State.AcceptIncomingAsync();
+
+    private Task AssistantAsync() => State.HandToAssistantAsync();
+
+    private Task TakeOverAsync() => State.TakeOverBotAsync();
+
+    private Task EndBotAsync() => State.EndBotCallAsync();
 
     private Task EndCallAsync() => State.EndIncomingCallAsync();
 

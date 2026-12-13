@@ -15,6 +15,7 @@ interface __BaseEnv_Env {
 	VAPID_PUBLIC_KEY: string;
 	VAPID_PRIVATE_KEY: string;
 	VAPID_SUBJECT: string;
+	GEMINI_API_KEY: string;
 }
 declare namespace Cloudflare {
 	interface GlobalProps {
@@ -27,7 +28,7 @@ type StringifyValues<EnvType extends Record<string, unknown>> = {
 	[Binding in keyof EnvType]: EnvType[Binding] extends string ? EnvType[Binding] : string;
 };
 declare namespace NodeJS {
-	interface ProcessEnv extends StringifyValues<Pick<Cloudflare.Env, "POLICY_AUD" | "TEAM_DOMAIN" | "TWILIO_ACCOUNT_SID" | "TWILIO_AUTH_TOKEN" | "TWILIO_API_KEY" | "TWILIO_API_SECRET" | "TWILIO_TWIML_APP_SID" | "TWILIO_PHONE_NUMBER" | "VAPID_PUBLIC_KEY" | "VAPID_PRIVATE_KEY" | "VAPID_SUBJECT">> {}
+	interface ProcessEnv extends StringifyValues<Pick<Cloudflare.Env, "POLICY_AUD" | "TEAM_DOMAIN" | "TWILIO_ACCOUNT_SID" | "TWILIO_AUTH_TOKEN" | "TWILIO_API_KEY" | "TWILIO_API_SECRET" | "TWILIO_TWIML_APP_SID" | "TWILIO_PHONE_NUMBER" | "VAPID_PUBLIC_KEY" | "VAPID_PRIVATE_KEY" | "VAPID_SUBJECT" | "GEMINI_API_KEY">> {}
 }
 declare module "*.txt" {
 	const value: string;

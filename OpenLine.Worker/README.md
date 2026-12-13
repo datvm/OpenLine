@@ -52,6 +52,7 @@ npx wrangler secret put TWILIO_PHONE_NUMBER
 npx wrangler secret put VAPID_PUBLIC_KEY
 npx wrangler secret put VAPID_PRIVATE_KEY
 npx wrangler secret put VAPID_SUBJECT
+npx wrangler secret put GEMINI_API_KEY
 ```
 
 | Secret | Notes |
@@ -64,6 +65,7 @@ npx wrangler secret put VAPID_SUBJECT
 | `VAPID_PUBLIC_KEY` | URL-safe base64 uncompressed P-256 public key (65 bytes) |
 | `VAPID_PRIVATE_KEY` | URL-safe base64 32-byte private scalar (`d`) |
 | `VAPID_SUBJECT` | `mailto:you@example.com` |
+| `GEMINI_API_KEY` | Google AI Studio key. Text replies only. Twilio speaks and listens. |
 
 Generate VAPID keys (any Web Push VAPID generator is fine), for example:
 
@@ -177,9 +179,29 @@ Inbound transitions:
 | `ringing` | `voicemail` | First claiming **Voicemail** (`POST /api/calls/:sid/voicemail`). Parent Call is updated with Say+Record TwiML. |
 | `ringing` | `no-answer` | Park `waitUntil` timeout, leftover Dial/Gather complete while still ringing, or Dial no-answer/busy/failed. Only the winner (or an already-missed / already-voicemail row) gets Say+Record. |
 | `no-answer` | `voicemail` | After a recording is stored in R2. Hang-up with no message stays `no-answer`. |
+| `ringing` | `bot` | First claiming **Assistant** (`POST /api/calls/:sid/bot`). Parent Call is updated to ConversationRelay. A second client gets HTTP 409. |
+| `bot` | `in-progress` | **Take over** is `POST /api/calls/:sid/answer` while status is `bot`. Same PSTN CallSid; TwiML becomes a Dial of that one Client. |
+| `bot` | `completed` | Caller hung up, the ConversationRelay session ended, or the parent status callback completed. Household push includes a short recap. |
+| `bot` | `canceled` | **End call** while the assistant has the call, or the parent was canceled. |
 | `in-progress` | `completed` | Bridged call ended (winner's Client `completed`, Dial `completed`, parent status, or Alice hangup). Also if Answer Dial times out (device never `accept()`s) — Hangup parent, no voicemail. |
 
-Never: `in-progress` → voicemail / bot / canceled-by-sibling. Outbound Dial-complete does not take the inbound voicemail path. Client `statusCallbackEvent` stays `answered completed`; inbound child `canceled` / `no-answer` / `reject()` are ignored so Bob cannot end Alice's call. Bot handling is not implemented.
+Never: `in-progress` → voicemail / bot / canceled-by-sibling. Outbound Dial-complete does not take the inbound voicemail path. Client `statusCallbackEvent` stays `answered completed`; inbound child `canceled` / `no-answer` / `reject()` are ignored so Bob cannot end Alice's call. Park stays `<Play>` — the assistant does not use Conference.
+
+## AI assistant (ConversationRelay)
+
+Workers Free cannot run Gemini Live audio (no Durable Objects). Speech stays on Twilio. `POST /api/calls/:sid/bot` claims `ringing` → `bot` and REST-updates the parent Call:
+
+```xml
+<Connect action="{origin}/twilio/voice/relay-action">
+  <ConversationRelay url="wss://{host}/twilio/voice/relay" ...>
+    <Parameter name="callSid" value="{sid}"/>
+  </ConversationRelay>
+</Connect>
+```
+
+Twilio transcribes the caller and speaks text tokens (`ttsProvider` Google, `transcriptionProvider` Google). The Worker WebSocket (`/twilio/voice/relay`, signature-checked, not Access) sends those prompts to Gemini (`GEMINI_API_KEY`, model `gemini-2.5-flash`) and returns a short spoken line. `users.agent_prompt` is the signed-in user's instructions (`GET`/`PUT /api/me` field `agentPrompt`). A line `Greeting: ...` is the Twilio `welcomeGreeting`; otherwise the greeting uses the user's name. Turns are stored in `agent_turns` and shown in the app (`GET /api/calls/:sid/transcript`).
+
+Takeover does not start a new PSTN call. Answer while `bot` claims `bot` → `in-progress` and replaces ConversationRelay with `<Dial><Client>` for that device. `applicationReconnect="true"` reloads turns from D1 if the Worker socket drops. Apply migration `0004_call_bot.sql` before using this.
 
 Create a **Standard API Key** (not Restricted) for Access Tokens. The TwiML App SID goes in `TWILIO_TWIML_APP_SID`.
 
@@ -224,7 +246,7 @@ Secrets (production Worker `openline`). Confirm names before cutover. Run `secre
 npx wrangler secret list
 ```
 
-Required names: `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_API_KEY`, `TWILIO_API_SECRET`, `TWILIO_TWIML_APP_SID`, `TWILIO_PHONE_NUMBER`, `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT`.
+Required names: `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_API_KEY`, `TWILIO_API_SECRET`, `TWILIO_TWIML_APP_SID`, `TWILIO_PHONE_NUMBER`, `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT`, `GEMINI_API_KEY`.
 
 Ship Worker + UI:
 
@@ -253,14 +275,16 @@ Confirm `observability.enabled` and `observability.traces.enabled` remain `true`
 
 | Method | Path | Notes |
 | --- | --- | --- |
-| GET/PUT | `/api/me` | Profile + notify / DND / ring timeout / household `holdMusicUrl` |
+| GET/PUT | `/api/me` | Profile + `agentPrompt` + notify / DND / ring timeout / household `holdMusicUrl` |
 | POST/GET | `/api/clients` | Register / list household clients |
 | DELETE | `/api/clients/:id` | Revoke (`revoked_at`) |
 | PUT | `/api/clients/:id/push` | `{ endpoint, p256dh, auth }` |
 | PUT | `/api/clients/:id/voice-active` | `{ active: true\|false }` — owning user only; sets `voice_active_at` |
-| POST | `/api/calls/:sid/answer` | Claim ringing → `in-progress`. Header `X-OpenLine-Client` required. 409 if lost. |
-| POST | `/api/calls/:sid/hangup` | Ringing → cancel everyone; in-progress only if identity is `answered_by_identity`. 409 otherwise. |
-| POST | `/api/calls/:sid/voicemail` | Ringing → voicemail + parent TwiML Record. In-progress is 409. |
+| POST | `/api/calls/:sid/answer` | Claim ringing → `in-progress`, or bot → `in-progress` (take over). Header `X-OpenLine-Client` required. 409 if lost. |
+| POST | `/api/calls/:sid/bot` | Claim ringing → `bot` and start ConversationRelay. Header `X-OpenLine-Client` required. 409 if lost. |
+| POST | `/api/calls/:sid/hangup` | Ringing or bot → cancel everyone; in-progress only if identity is `answered_by_identity`. 409 otherwise. |
+| POST | `/api/calls/:sid/voicemail` | Ringing → voicemail + parent TwiML Record. In-progress and bot are 409. |
+| GET | `/api/calls/:sid/transcript` | Assistant and caller lines for that call. |
 | GET | `/api/sync?since=<iso>` | Delta of conversations, messages, calls, voicemails |
 | GET | `/api/conversations` | Ordered by `lastMessageAt` desc |
 | GET | `/api/conversations/:id/messages` | Thread |
@@ -273,5 +297,5 @@ Confirm `observability.enabled` and `observability.traces.enabled` remain `true`
 
 ## Workers Free limits
 
-- No Durable Objects, KV, Queues, Workflows, or Containers.
-- CPU budget is tight (~10 ms on the free bundled model). Recordings are **streamed** from Twilio into R2; the Worker does not transcode audio.
+- No Durable Objects, KV, Queues, Workflows, or Containers. The assistant uses ConversationRelay (text over a Worker WebSocket), not a media bridge.
+- CPU budget is tight (~10 ms on the free bundled model). Recordings are **streamed** from Twilio into R2; the Worker does not transcode audio. Gemini calls are `fetch` (I/O), and replies are short text.

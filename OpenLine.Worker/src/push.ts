@@ -1,6 +1,6 @@
 import { listPushClients, type PushClientRow } from "./db";
 
-export type PushKind = "incoming_call" | "sms" | "voicemail";
+export type PushKind = "incoming_call" | "sms" | "voicemail" | "agent_message";
 
 export type PushPayload = {
   type: PushKind;
@@ -21,7 +21,7 @@ export function userReceivesPush(prefs: NotifyPrefs, kind: PushKind): boolean {
   if (kind === "sms") {
     return prefs.notify_sms !== 0;
   }
-  if (kind === "voicemail") {
+  if (kind === "voicemail" || kind === "agent_message") {
     return prefs.notify_calls !== 0;
   }
   return prefs.notify_calls !== 0 && prefs.do_not_ring === 0;
@@ -228,6 +228,13 @@ export function notificationFields(payload: PushPayload): { title: string; body:
       title: "New voicemail",
       body: voicemailBody(payload),
       url: "/voicemail",
+    };
+  }
+  if (payload.type === "agent_message") {
+    return {
+      title: preview(payload.title, "OpenLine assistant"),
+      body: preview(payload.body, "Assistant finished a call."),
+      url: typeof payload.url === "string" && payload.url.startsWith("/") ? payload.url : "/calls",
     };
   }
   return {

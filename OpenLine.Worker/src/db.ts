@@ -46,13 +46,15 @@ export type CallRow = {
   direction: "inbound" | "outbound";
   from_e164: string | null;
   to_e164: string | null;
-  status: "ringing" | "in-progress" | "completed" | "canceled" | "no-answer" | "voicemail";
+  status: "ringing" | "in-progress" | "completed" | "canceled" | "no-answer" | "voicemail" | "bot";
   answered_by_email: string | null;
   answered_by_identity: string | null;
   started_at: string | null;
   ended_at: string | null;
   duration_sec: number | null;
   updated_at: string;
+  /** Present on list/sync queries. Not a column. */
+  agent_turn_count?: number;
 };
 
 export type VoicemailRow = {
@@ -66,6 +68,7 @@ export type VoicemailRow = {
 export type MeJson = {
   email: string;
   name: string | null;
+  agentPrompt: string | null;
   notifySms: boolean;
   notifyCalls: boolean;
   doNotRing: boolean;
@@ -113,6 +116,21 @@ export type CallJson = {
   endedAt: string | null;
   durationSec: number | null;
   updatedAt: string;
+  agentTurnCount: number;
+};
+
+export type AgentTurnRow = {
+  id: string;
+  call_id: string;
+  role: "caller" | "agent";
+  body: string;
+  created_at: string;
+};
+
+export type AgentTurnJson = {
+  role: "caller" | "agent";
+  text: string;
+  createdAt: string;
 };
 
 export type VoicemailJson = {
@@ -143,6 +161,7 @@ export function toMe(row: UserRow, holdMusicUrl: string): MeJson {
     doNotRing: row.do_not_ring !== 0,
     ringTimeoutSec: row.ring_timeout_sec,
     holdMusicUrl,
+    agentPrompt: row.agent_prompt,
   };
 }
 
@@ -193,6 +212,7 @@ export function toCall(row: CallRow): CallJson {
     endedAt: row.ended_at,
     durationSec: row.duration_sec,
     updatedAt: row.updated_at,
+    agentTurnCount: row.agent_turn_count ?? 0,
   };
 }
 
@@ -243,6 +263,7 @@ export async function updateUser(
     notifyCalls?: boolean;
     doNotRing?: boolean;
     ringTimeoutSec?: number;
+    agentPrompt?: string | null;
   },
 ): Promise<UserRow> {
   const current = await getUser(db, email);
@@ -255,14 +276,15 @@ export async function updateUser(
   const doNotRing = patch.doNotRing !== undefined ? (patch.doNotRing ? 1 : 0) : current.do_not_ring;
   const ringTimeoutSec =
     patch.ringTimeoutSec !== undefined ? patch.ringTimeoutSec : current.ring_timeout_sec;
+  const agentPrompt = patch.agentPrompt !== undefined ? patch.agentPrompt : current.agent_prompt;
 
   await db
     .prepare(
       `UPDATE users
-       SET name = ?, notify_sms = ?, notify_calls = ?, do_not_ring = ?, ring_timeout_sec = ?
+       SET name = ?, notify_sms = ?, notify_calls = ?, do_not_ring = ?, ring_timeout_sec = ?, agent_prompt = ?
        WHERE email = ?`,
     )
-    .bind(name, notifySms, notifyCalls, doNotRing, ringTimeoutSec, email)
+    .bind(name, notifySms, notifyCalls, doNotRing, ringTimeoutSec, agentPrompt, email)
     .run();
 
   if (patch.ringTimeoutSec !== undefined) {
@@ -569,11 +591,13 @@ export type CallTransitionExtras = {
  * or 204; no Record, R2, or push).
  *
  * Legal inbound transitions on the parent `twilio_call_sid`:
- *   ringing     → in-progress | no-answer | canceled | voicemail
+ *   ringing     → in-progress | no-answer | canceled | voicemail | bot
+ *   bot         → in-progress | completed | canceled
  *   no-answer   → voicemail     (only after a recording is stored)
  *   in-progress → completed     (bridged winner, or Answer Dial that never connected)
  *
- * Future: ringing → bot (Gemini). Not implemented; do not add a live handler yet.
+ * `bot` is ConversationRelay on the parent Call (Twilio STT/TTS, text model).
+ * Takeover is bot → in-progress, then Dial one Client. Park stays Play.
  */
 export async function transitionCall(
   db: D1Database,
@@ -619,6 +643,20 @@ export async function transitionCall(
   return (result.meta.changes ?? 0) > 0;
 }
 
+export async function claimBotCall(
+  db: D1Database,
+  twilioCallSid: string,
+  answeredByEmail: string | null,
+  answeredByIdentity: string | null,
+  updatedAt: string,
+): Promise<boolean> {
+  return transitionCall(db, twilioCallSid, ["ringing"], "bot", {
+    updatedAt,
+    answeredByEmail,
+    answeredByIdentity,
+  });
+}
+
 export async function claimRingingCall(
   db: D1Database,
   twilioCallSid: string,
@@ -637,16 +675,58 @@ export async function markCallVoicemail(db: D1Database, twilioCallSid: string, u
   return transitionCall(db, twilioCallSid, ["no-answer"], "voicemail", { updatedAt });
 }
 
+const CALL_WITH_TURNS = `SELECT c.*,
+       (SELECT COUNT(*) FROM agent_turns t WHERE t.call_id = c.id) AS agent_turn_count
+       FROM calls c`;
+
 export async function listCalls(db: D1Database, limit = 100): Promise<CallRow[]> {
   const result = await db
     .prepare(
-      `SELECT * FROM calls
-       ORDER BY COALESCE(started_at, updated_at) DESC
+      `${CALL_WITH_TURNS}
+       ORDER BY COALESCE(c.started_at, c.updated_at) DESC
        LIMIT ?`,
     )
     .bind(limit)
     .all<CallRow>();
   return result.results;
+}
+
+export async function insertAgentTurn(
+  db: D1Database,
+  row: AgentTurnRow,
+): Promise<string> {
+  await db
+    .prepare(
+      `INSERT INTO agent_turns (id, call_id, role, body, created_at)
+       VALUES (?, ?, ?, ?, ?)`,
+    )
+    .bind(row.id, row.call_id, row.role, row.body, row.created_at)
+    .run();
+  return row.id;
+}
+
+export async function updateAgentTurnBody(db: D1Database, id: string, body: string): Promise<void> {
+  await db.prepare(`UPDATE agent_turns SET body = ? WHERE id = ?`).bind(body, id).run();
+}
+
+export async function listAgentTurns(db: D1Database, callId: string): Promise<AgentTurnRow[]> {
+  const result = await db
+    .prepare(
+      `SELECT * FROM agent_turns
+       WHERE call_id = ?
+       ORDER BY created_at ASC`,
+    )
+    .bind(callId)
+    .all<AgentTurnRow>();
+  return result.results;
+}
+
+export function toAgentTurn(row: AgentTurnRow): AgentTurnJson {
+  return {
+    role: row.role,
+    text: row.body,
+    createdAt: row.created_at,
+  };
 }
 
 export async function insertVoicemail(
@@ -697,7 +777,11 @@ export async function syncSince(
       .bind(since)
       .all<MessageRow>(),
     db
-      .prepare(`SELECT * FROM calls WHERE updated_at > ? ORDER BY updated_at ASC`)
+      .prepare(
+        `${CALL_WITH_TURNS}
+         WHERE c.updated_at > ?
+         ORDER BY c.updated_at ASC`,
+      )
       .bind(since)
       .all<CallRow>(),
     db

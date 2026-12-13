@@ -7,3 +7,5 @@ TWILIO_PHONE_NUMBER=
 VAPID_PUBLIC_KEY=
 VAPID_PRIVATE_KEY=
 VAPID_SUBJECT=mailto:you@example.com
+# Google AI Studio key. Text only — Twilio ConversationRelay does STT and TTS.
+GEMINI_API_KEY=
