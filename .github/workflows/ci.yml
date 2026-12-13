@@ -1,0 +1,39 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  worker-typecheck:
+    name: Worker typecheck
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: OpenLine.Worker
+    steps:
+      # v4 initializes a SHA-1 repo. This repository uses SHA-256, so checkout
+      # must be v6 or newer (it detects the object format and inits accordingly).
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: OpenLine.Worker/package-lock.json
+      - run: npm ci
+      - run: npm run typecheck
+
+  blazor-publish:
+    name: Blazor publish
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      # Source Link rejects SHA-256 commit ids as SourceRoot.RevisionId.
+      - run: dotnet publish OpenLine.WebClient/OpenLine.WebClient.csproj -c Release --nologo -p:EnableSourceControlManagerQueries=false
