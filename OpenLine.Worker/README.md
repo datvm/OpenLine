@@ -78,6 +78,7 @@ After changing bindings or `.dev.vars` keys:
 ```bash
 npx wrangler types
 npm run typecheck
+npm test
 ```
 
 ## 4. Cloudflare Access

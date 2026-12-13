@@ -1,0 +1,566 @@
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { answerCall, hangupCall, sendCallToVoicemail } from "../src/call-actions";
+import {
+  claimRingingCall,
+  getCallByTwilioSid,
+  getClientByIdentity,
+  insertCall,
+  markCallVoicemail,
+  transitionCall,
+  type CallRow,
+  type ClientRow,
+} from "../src/db";
+import {
+  dialClientTwimlXml,
+  handleDialComplete,
+  handleIncomingVoice,
+  handleOutboundVoice,
+  handleVoiceStatus,
+  parkCallerTwiml,
+  voicemailTwimlXml,
+  VOICEMAIL_PROMPT,
+} from "../src/twilio";
+import { createMemoryD1 } from "./d1";
+
+const ORIGIN = "https://openline.example";
+const PUSH_ENDPOINT = "https://push.example/household";
+const HOLD_MUSIC = "https://cdn.example/hold.mp3?x=1&y=2";
+
+type Captured = {
+  url: string;
+  method: string;
+  body: string;
+  contentType: string | null;
+};
+
+type WaitGate = {
+  ctx: ExecutionContext;
+  tasks: Promise<unknown>[];
+  release: () => void;
+};
+
+function b64url(bytes: Uint8Array): string {
+  return Buffer.from(bytes).toString("base64url");
+}
+
+async function generateVapid(): Promise<{ publicKey: string; privateKey: string }> {
+  const key = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign"]);
+  const jwk = await crypto.subtle.exportKey("jwk", key.privateKey);
+  const raw = new Uint8Array(await crypto.subtle.exportKey("raw", key.publicKey));
+  if (!jwk.d) {
+    throw new Error("VAPID private key missing d");
+  }
+  return { publicKey: b64url(raw), privateKey: jwk.d };
+}
+
+async function generatePushKeys(): Promise<{ p256dh: string; auth: string }> {
+  const key = await crypto.subtle.generateKey({ name: "ECDH", namedCurve: "P-256" }, true, ["deriveBits"]);
+  const raw = new Uint8Array(await crypto.subtle.exportKey("raw", key.publicKey));
+  return { p256dh: b64url(raw), auth: b64url(crypto.getRandomValues(new Uint8Array(16))) };
+}
+
+function testEnv(db: D1Database, vapid: { publicKey: string; privateKey: string }): Env {
+  return {
+    DB: db,
+    VOICEMAIL: {} as R2Bucket,
+    POLICY_AUD: "",
+    TEAM_DOMAIN: "",
+    TWILIO_ACCOUNT_SID: "ACtest",
+    TWILIO_AUTH_TOKEN: "test-token",
+    TWILIO_API_KEY: "SKtest",
+    TWILIO_API_SECRET: "secret",
+    TWILIO_TWIML_APP_SID: "APtest",
+    TWILIO_PHONE_NUMBER: "+15555550100",
+    VAPID_PUBLIC_KEY: vapid.publicKey,
+    VAPID_PRIVATE_KEY: vapid.privateKey,
+    VAPID_SUBJECT: "mailto:openline@example.com",
+  };
+}
+
+function waitGate(): WaitGate {
+  let releaseWait: (() => void) | undefined;
+  const tasks: Promise<unknown>[] = [];
+  globalThis.scheduler = {
+    wait: () =>
+      new Promise<void>((resolve) => {
+        releaseWait = resolve;
+      }),
+  };
+  const ctx = {
+    waitUntil(promise: Promise<unknown>) {
+      tasks.push(promise);
+    },
+    passThroughOnException() {},
+  } as ExecutionContext;
+  return {
+    ctx,
+    tasks,
+    release() {
+      releaseWait?.();
+      releaseWait = undefined;
+    },
+  };
+}
+
+function installFetch(captured: Captured[]): () => void {
+  const original = globalThis.fetch;
+  globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+    const method = init?.method ?? (input instanceof Request ? input.method : "GET");
+    const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined));
+    let body = "";
+    if (typeof init?.body === "string") {
+      body = init.body;
+    } else if (init?.body instanceof URLSearchParams) {
+      body = init.body.toString();
+    }
+    captured.push({ url, method, body, contentType: headers.get("content-type") });
+    return new Response("", { status: 201 });
+  };
+  return () => {
+    globalThis.fetch = original;
+  };
+}
+
+function twilioUpdates(captured: Captured[]): Captured[] {
+  return captured.filter((call) => call.url.includes("api.twilio.com"));
+}
+
+function form(call: Captured): URLSearchParams {
+  return new URLSearchParams(call.body);
+}
+
+async function insertClient(
+  db: D1Database,
+  email: string,
+  identity: string,
+  push?: { p256dh: string; auth: string },
+): Promise<ClientRow> {
+  await db
+    .prepare(
+      `INSERT INTO clients (
+         id, user_email, identity, label, push_endpoint, push_p256dh, push_auth, last_seen
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    )
+    .bind(
+      crypto.randomUUID(),
+      email,
+      identity,
+      identity,
+      push ? PUSH_ENDPOINT : null,
+      push?.p256dh ?? null,
+      push?.auth ?? null,
+      "2026-12-13T00:00:00.000Z",
+    )
+    .run();
+  const client = await getClientByIdentity(db, identity);
+  if (!client) {
+    throw new Error(`missing client ${identity}`);
+  }
+  return client;
+}
+
+function ringingCall(sid: string, direction: CallRow["direction"]): CallRow {
+  const now = "2026-12-13T00:00:00.000Z";
+  return {
+    id: crypto.randomUUID(),
+    twilio_call_sid: sid,
+    direction,
+    from_e164: direction === "inbound" ? "+15555551000" : "+15555550100",
+    to_e164: direction === "inbound" ? "+15555550100" : "+15555551999",
+    status: "ringing",
+    answered_by_email: null,
+    answered_by_identity: null,
+    started_at: now,
+    ended_at: null,
+    duration_sec: null,
+    updated_at: now,
+  };
+}
+
+function actionRequest(sid: string): Request {
+  return new Request(`${ORIGIN}/api/calls/${sid}/answer`);
+}
+
+describe("TwiML builders", () => {
+  it("parks on looping hold music and escapes the URL", async () => {
+    const response = parkCallerTwiml(HOLD_MUSIC);
+    const xml = await response.text();
+    expect(xml).toContain('<Play loop="0">');
+    expect(xml).toContain("x=1&amp;y=2");
+    expect(xml).not.toContain("x=1&y=2");
+  });
+
+  it("builds Say+Record voicemail and a single-client Dial", () => {
+    const vm = voicemailTwimlXml(ORIGIN, `Tom & Jerry's "line"`);
+    expect(vm).toContain("<Say>Tom &amp; Jerry&apos;s &quot;line&quot;</Say>");
+    expect(vm).toContain(`recordingStatusCallback="${ORIGIN}/twilio/voice/recording"`);
+    expect(vm).toContain('playBeep="true"');
+
+    const dial = dialClientTwimlXml(ORIGIN, "alice_phone", "CA_parent");
+    expect(dial).toContain("<Identity>alice_phone</Identity>");
+    expect(dial).toContain('name="parentCallSid" value="CA_parent"');
+    expect(dial).toContain(`${ORIGIN}/twilio/voice/dial-complete`);
+    expect(dial).toContain('answerOnBridge="true"');
+  });
+});
+
+describe("transitionCall SQL contract", () => {
+  let db: D1Database;
+
+  beforeEach(() => {
+    db = createMemoryD1();
+  });
+
+  it("lets the first writer win and rejects an empty from-list", async () => {
+    const sid = "CA_sql";
+    expect(await insertCall(db, ringingCall(sid, "inbound"))).toBe(true);
+    expect(await insertCall(db, ringingCall(sid, "inbound"))).toBe(false);
+
+    const now = "2026-12-13T00:00:01.000Z";
+    expect(await transitionCall(db, sid, [], "canceled", { updatedAt: now })).toBe(false);
+    expect(await transitionCall(db, sid, ["ringing"], "in-progress", {
+      updatedAt: now,
+      answeredByEmail: "alice@example.com",
+      answeredByIdentity: "alice_phone",
+    })).toBe(true);
+    expect(await transitionCall(db, sid, ["ringing"], "in-progress", {
+      updatedAt: now,
+      answeredByEmail: "bob@example.com",
+      answeredByIdentity: "bob_phone",
+    })).toBe(false);
+
+    const row = await getCallByTwilioSid(db, sid);
+    expect(row?.status).toBe("in-progress");
+    expect(row?.answered_by_identity).toBe("alice_phone");
+  });
+
+  it("keeps duration when the update passes null and ignores sibling identities", async () => {
+    const sid = "CA_owned";
+    const row = ringingCall(sid, "inbound");
+    row.status = "in-progress";
+    row.answered_by_identity = "alice_phone";
+    row.duration_sec = 9;
+    await insertCall(db, row);
+
+    const now = "2026-12-13T00:00:02.000Z";
+    expect(await transitionCall(db, sid, ["in-progress"], "completed", {
+      updatedAt: now,
+      endedAt: now,
+      durationSec: null,
+      requireAnsweredByIdentity: "bob_phone",
+    })).toBe(false);
+    expect((await getCallByTwilioSid(db, sid))?.status).toBe("in-progress");
+
+    expect(await transitionCall(db, sid, ["in-progress"], "completed", {
+      updatedAt: now,
+      endedAt: now,
+      durationSec: null,
+      requireAnsweredByIdentity: "alice_phone",
+    })).toBe(true);
+    const completed = await getCallByTwilioSid(db, sid);
+    expect(completed?.status).toBe("completed");
+    expect(completed?.duration_sec).toBe(9);
+
+    const missed = ringingCall("CA_missed", "inbound");
+    missed.status = "no-answer";
+    await insertCall(db, missed);
+    expect(await markCallVoicemail(db, "CA_missed", now)).toBe(true);
+    expect((await getCallByTwilioSid(db, "CA_missed"))?.status).toBe("voicemail");
+  });
+});
+
+describe("inbound park, answer, hangup, voicemail, and timeout", () => {
+  let db: D1Database;
+  let env: Env;
+  let captured: Captured[];
+  let restoreFetch: () => void;
+  let gate: WaitGate;
+  let alice: ClientRow;
+  let bob: ClientRow;
+
+  beforeEach(async () => {
+    db = createMemoryD1();
+    await db.prepare(`UPDATE settings SET value = ? WHERE key = 'hold_music_url'`).bind(HOLD_MUSIC).run();
+    env = testEnv(db, await generateVapid());
+    const push = await generatePushKeys();
+    alice = await insertClient(db, "alice@example.com", "alice_phone", push);
+    bob = await insertClient(db, "bob@example.com", "bob_phone");
+    captured = [];
+    restoreFetch = installFetch(captured);
+    gate = waitGate();
+  });
+
+  afterEach(async () => {
+    gate.release();
+    await Promise.all(gate.tasks);
+    restoreFetch();
+  });
+
+  async function park(sid = "CA_in"): Promise<{ xml: string; sid: string }> {
+    const response = await handleIncomingVoice(
+      new Request(`${ORIGIN}/twilio/voice/incoming`, { method: "POST" }),
+      env,
+      gate.ctx,
+      { CallSid: sid, From: "+15555551000", To: "+15555550100" },
+    );
+    const xml = await response.text();
+    await viWaitForPush();
+    return { xml, sid };
+  }
+
+  async function viWaitForPush(): Promise<void> {
+    const deadline = Date.now() + 2000;
+    while (Date.now() < deadline) {
+      if (captured.some((call) => call.url === PUSH_ENDPOINT)) {
+        return;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    throw new Error(`push was not sent; fetches=${captured.map((call) => call.url).join(",")}`);
+  }
+
+  it("inserts a ringing call, returns park TwiML, and pushes", async () => {
+    const { xml, sid } = await park();
+    expect(xml).toContain('<Play loop="0">');
+    expect(xml).toContain("x=1&amp;y=2");
+    expect(xml).not.toContain("<Dial");
+    expect(xml).not.toContain("<Record");
+
+    const call = await getCallByTwilioSid(db, sid);
+    expect(call?.status).toBe("ringing");
+    expect(call?.direction).toBe("inbound");
+
+    const push = captured.find((call) => call.url === PUSH_ENDPOINT);
+    expect(push?.method).toBe("POST");
+    expect(push?.contentType).toBe("application/octet-stream");
+    expect(twilioUpdates(captured)).toHaveLength(0);
+  });
+
+  it("claims ringing for the first answer and returns 409 to the second client", async () => {
+    const { sid } = await park();
+    const [first, second] = await Promise.all([
+      answerCall(env, actionRequest(sid), sid, alice),
+      answerCall(env, actionRequest(sid), sid, bob),
+    ]);
+    const results = [first, second].sort((a, b) => a.status - b.status);
+    expect(results[0]?.status).toBe(200);
+    expect(results[1]?.status).toBe(409);
+
+    const winner = results[0]?.body as { call: { status: string; answeredByIdentity: string } };
+    const loser = results[1]?.body as { error: string; status: string; answeredByIdentity: string };
+    expect(winner.call.status).toBe("in-progress");
+    expect(loser.error).toBe("Call was already handled.");
+    expect(loser.answeredByIdentity).toBe(winner.call.answeredByIdentity);
+    expect(["alice_phone", "bob_phone"]).toContain(winner.call.answeredByIdentity);
+
+    const dials = twilioUpdates(captured).map((call) => form(call).get("Twiml") ?? "");
+    expect(dials).toHaveLength(1);
+    expect(dials[0]).toContain(`<Identity>${winner.call.answeredByIdentity}</Identity>`);
+    expect(dials[0]).toContain(`${ORIGIN}/twilio/voice/dial-complete`);
+
+    gate.release();
+    await Promise.all(gate.tasks);
+    expect((await getCallByTwilioSid(db, sid))?.status).toBe("in-progress");
+    expect(twilioUpdates(captured)).toHaveLength(1);
+  });
+
+  it("cancels a ringing hangup and only lets the answering device hang up in-progress", async () => {
+    const ringing = await park("CA_ring_hangup");
+    const canceled = await hangupCall(env, ringing.sid, alice);
+    expect(canceled.status).toBe(200);
+    expect((canceled.body as { call: { status: string; answeredByIdentity: string } }).call).toMatchObject({
+      status: "canceled",
+      answeredByIdentity: "alice_phone",
+    });
+    expect(form(twilioUpdates(captured)[0]!).get("Status")).toBe("completed");
+
+    gate.release();
+    await Promise.all(gate.tasks);
+    expect((await getCallByTwilioSid(db, ringing.sid))?.status).toBe("canceled");
+    expect(twilioUpdates(captured).some((call) => (form(call).get("Twiml") ?? "").includes("<Record"))).toBe(false);
+
+    const live = await park("CA_live_hangup");
+    const answered = await answerCall(env, actionRequest(live.sid), live.sid, alice);
+    expect(answered.status).toBe(200);
+    const beforeSibling = twilioUpdates(captured).length;
+    const sibling = await hangupCall(env, live.sid, bob);
+    expect(sibling.status).toBe(409);
+    expect((sibling.body as { error: string }).error).toBe("Only the answering device can hang up this call.");
+    expect(twilioUpdates(captured)).toHaveLength(beforeSibling);
+
+    const owner = await hangupCall(env, live.sid, alice);
+    expect(owner.status).toBe(200);
+    expect(form(twilioUpdates(captured).at(-1)!).get("Status")).toBe("completed");
+    expect((await getCallByTwilioSid(db, live.sid))?.status).toBe("in-progress");
+    expect((await getCallByTwilioSid(db, live.sid))?.answered_by_identity).toBe("alice_phone");
+  });
+
+  it("sends a ringing call to voicemail and conflicts once it is in progress", async () => {
+    const ringing = await park("CA_vm");
+    const sent = await sendCallToVoicemail(env, actionRequest(ringing.sid), ringing.sid, alice);
+    expect(sent.status).toBe(200);
+    expect((sent.body as { call: { status: string; answeredByIdentity: string } }).call).toMatchObject({
+      status: "voicemail",
+      answeredByIdentity: "alice_phone",
+    });
+    const twiml = form(twilioUpdates(captured)[0]!).get("Twiml") ?? "";
+    expect(twiml).toContain("<Record");
+    expect(twiml).toContain(VOICEMAIL_PROMPT);
+
+    gate.release();
+    await Promise.all(gate.tasks);
+    expect((await getCallByTwilioSid(db, ringing.sid))?.status).toBe("voicemail");
+    expect(twilioUpdates(captured)).toHaveLength(1);
+
+    const live = await park("CA_vm_busy");
+    expect((await answerCall(env, actionRequest(live.sid), live.sid, alice)).status).toBe(200);
+    const before = twilioUpdates(captured).length;
+    const blocked = await sendCallToVoicemail(env, actionRequest(live.sid), live.sid, bob);
+    expect(blocked.status).toBe(409);
+    expect((blocked.body as { error: string }).error).toBe("Cannot send an in-progress call to voicemail.");
+    expect(twilioUpdates(captured)).toHaveLength(before);
+  });
+
+  it("records after park timeout while ringing and does nothing if the call was claimed", async () => {
+    const missed = await park("CA_timeout");
+    expect((await getCallByTwilioSid(db, missed.sid))?.status).toBe("ringing");
+    gate.release();
+    await Promise.all(gate.tasks);
+
+    expect((await getCallByTwilioSid(db, missed.sid))?.status).toBe("no-answer");
+    expect((await getCallByTwilioSid(db, missed.sid))?.ended_at).toBeTruthy();
+    const twiml = form(twilioUpdates(captured)[0]!).get("Twiml") ?? "";
+    expect(twiml).toContain("<Say>");
+    expect(twiml).toContain("<Record");
+    expect(twiml).toContain(`${ORIGIN}/twilio/voice/recording`);
+
+    const claimed = await park("CA_timeout_claimed");
+    const answered = await answerCall(env, actionRequest(claimed.sid), claimed.sid, alice);
+    expect(answered.status).toBe(200);
+    const updatesBeforeTimeout = twilioUpdates(captured).length;
+    gate.release();
+    await Promise.all(gate.tasks);
+    expect((await getCallByTwilioSid(db, claimed.sid))?.status).toBe("in-progress");
+    expect(twilioUpdates(captured)).toHaveLength(updatesBeforeTimeout);
+    const laterTwiml = twilioUpdates(captured)
+      .slice(updatesBeforeTimeout - 1)
+      .map((call) => form(call).get("Twiml") ?? "");
+    expect(laterTwiml.some((xml) => xml.includes("<Record"))).toBe(false);
+    expect(laterTwiml.some((xml) => xml.includes("<Identity>alice_phone</Identity>"))).toBe(true);
+  });
+});
+
+describe("dial-complete and sibling client legs", () => {
+  let db: D1Database;
+  let env: Env;
+
+  beforeEach(async () => {
+    db = createMemoryD1();
+    env = testEnv(db, { publicKey: "unused", privateKey: "unused" });
+    await insertClient(db, "alice@example.com", "alice_phone");
+    await insertClient(db, "bob@example.com", "bob_phone");
+  });
+
+  it("does not take the inbound voicemail path for outbound Dial-complete", async () => {
+    const outbound = await handleOutboundVoice(
+      new Request(`${ORIGIN}/twilio/voice/outbound`, { method: "POST" }),
+      env,
+      { CallSid: "CA_out", To: "+15555551999", From: "client:alice_phone" },
+    );
+    const dial = await outbound.text();
+    expect(dial).toContain('callerId="+15555550100"');
+    expect(dial).toContain("<Number");
+    expect(dial).toContain(`${ORIGIN}/twilio/voice/dial-complete`);
+    expect(dial).not.toContain("<Record");
+    expect((await getCallByTwilioSid(db, "CA_out"))?.direction).toBe("outbound");
+
+    const done = await handleDialComplete(
+      new Request(`${ORIGIN}/twilio/voice/dial-complete`, { method: "POST" }),
+      env,
+      { CallSid: "CA_out", DialCallStatus: "no-answer" },
+    );
+    expect(await done.text()).toBe('<?xml version="1.0" encoding="UTF-8"?><Response></Response>');
+    const call = await getCallByTwilioSid(db, "CA_out");
+    expect(call?.status).toBe("no-answer");
+    expect(call?.ended_at).toBeTruthy();
+
+    await insertCall(db, ringingCall("CA_out_done", "outbound"));
+    const completed = await handleDialComplete(
+      new Request(`${ORIGIN}/twilio/voice/dial-complete`, { method: "POST" }),
+      env,
+      { CallSid: "CA_out_done", DialCallStatus: "completed", DialCallDuration: "12" },
+    );
+    expect(await completed.text()).not.toContain("<Record");
+    expect((await getCallByTwilioSid(db, "CA_out_done"))?.status).toBe("ringing");
+  });
+
+  it("records an inbound Dial-complete only while the parent is still ringing", async () => {
+    await insertCall(db, ringingCall("CA_in_dial", "inbound"));
+    const recorded = await handleDialComplete(
+      new Request(`${ORIGIN}/twilio/voice/dial-complete`, { method: "POST" }),
+      env,
+      { CallSid: "CA_in_dial", DialCallStatus: "no-answer" },
+    );
+    const xml = await recorded.text();
+    expect(xml).toContain("<Record");
+    expect((await getCallByTwilioSid(db, "CA_in_dial"))?.status).toBe("no-answer");
+
+    const owned = ringingCall("CA_in_owned", "inbound");
+    owned.status = "in-progress";
+    owned.answered_by_identity = "alice_phone";
+    await insertCall(db, owned);
+    const empty = await handleDialComplete(
+      new Request(`${ORIGIN}/twilio/voice/dial-complete`, { method: "POST" }),
+      env,
+      { CallSid: "CA_in_owned", DialCallStatus: "busy" },
+    );
+    const hangupXml = await empty.text();
+    expect(hangupXml).toContain("<Hangup/>");
+    expect(hangupXml).not.toContain("<Record");
+    expect((await getCallByTwilioSid(db, "CA_in_owned"))?.status).toBe("completed");
+  });
+
+  it("does not let a sibling client cancel or complete Alice's call", async () => {
+    const sid = "CA_alice";
+    await insertCall(db, ringingCall(sid, "inbound"));
+    expect(await claimRingingCall(db, sid, "alice@example.com", "alice_phone", "2026-12-13T00:00:03.000Z")).toBe(true);
+
+    for (const status of ["canceled", "no-answer", "completed"]) {
+      const response = await handleVoiceStatus(env, {
+        ParentCallSid: sid,
+        CallSid: `CA_child_${status}`,
+        CallStatus: status,
+        To: "client:bob_phone",
+        CallDuration: "3",
+      });
+      expect(response.status).toBe(204);
+      const call = await getCallByTwilioSid(db, sid);
+      expect(call?.status).toBe("in-progress");
+      expect(call?.answered_by_identity).toBe("alice_phone");
+      expect(call?.ended_at).toBeNull();
+    }
+
+    const bobAnswers = await handleVoiceStatus(env, {
+      ParentCallSid: sid,
+      CallSid: "CA_child_bob_answer",
+      CallStatus: "in-progress",
+      To: "client:bob_phone",
+    });
+    expect(bobAnswers.status).toBe(204);
+    expect((await getCallByTwilioSid(db, sid))?.answered_by_identity).toBe("alice_phone");
+
+    const aliceEnds = await handleVoiceStatus(env, {
+      ParentCallSid: sid,
+      CallSid: "CA_child_alice",
+      CallStatus: "completed",
+      To: "client:alice_phone",
+      CallDuration: "15",
+    });
+    expect(aliceEnds.status).toBe(204);
+    const finished = await getCallByTwilioSid(db, sid);
+    expect(finished?.status).toBe("completed");
+    expect(finished?.duration_sec).toBe(15);
+    expect(finished?.answered_by_identity).toBe("alice_phone");
+  });
+});
