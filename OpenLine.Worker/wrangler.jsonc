@@ -39,6 +39,10 @@
 			"bucket_name": "openline-voicemail"
 		}
 	],
+	// Routes send /api and /twilio to this Worker. They do not bypass Cloudflare
+	// Access. /twilio* on openline.lukevo.com stays on the login page until the
+	// destination in access/twilio-webhook-bypass.jsonc is saved on the bypass
+	// app. POLICY_AUD is the login app "OpenLine", not that bypass app.
 	"routes": [
 		{
 			"pattern": "openline.lukevo.com/api/*",
@@ -50,7 +54,6 @@
 		}
 	],
 	"vars": {
-		// Set after the Cloudflare Access application exists.
 		"POLICY_AUD": "02ffe05e1ad0911c688f78b2171cd6ab57696871837703a7a80bf9144b6291fd",
 		"TEAM_DOMAIN": "https://lukevo.cloudflareaccess.com"
 	},
