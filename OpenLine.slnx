@@ -1,7 +1,4 @@
 <Solution>
-  <Folder Name="/Solution Items/">
-    <File Path="Sketch.MD" />
-  </Folder>
   <Folder Name="/OpenLine.Worker/">
     <File Path="OpenLine.Worker/README.md" />
     <File Path="OpenLine.Worker/package.json" />
