@@ -14,6 +14,7 @@ public sealed class AppState : IAsyncDisposable
     private readonly Dictionary<string, MessageDto> _messages = new(StringComparer.Ordinal);
     private readonly Dictionary<string, CallDto> _calls = new(StringComparer.Ordinal);
     private readonly Dictionary<string, VoicemailDto> _voicemails = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _readInFlight = new(StringComparer.Ordinal);
 
     private bool _started;
     private bool _bootstrapped;
@@ -67,6 +68,10 @@ public sealed class AppState : IAsyncDisposable
         _voicemails.Values
             .OrderByDescending(v => v.CreatedAt)
             .ToList();
+
+    public int UnreadConversationCount => _conversations.Values.Count(c => c.Unread);
+
+    public int UnheardVoicemailCount => _voicemails.Values.Count(v => v.ListenedAt is null);
 
     public CallDto? RemoteActiveCall =>
         Calls.FirstOrDefault(c =>
@@ -464,8 +469,51 @@ public sealed class AppState : IAsyncDisposable
         }
 
         MergeMessages([message]);
+        if (!string.IsNullOrEmpty(message.ConversationId)
+            && _conversations.TryGetValue(message.ConversationId, out var conv))
+        {
+            _conversations[message.ConversationId] = conv with
+            {
+                Unread = false,
+                LastReadAt = DateTimeOffset.UtcNow
+            };
+        }
+
         Notify();
         return message;
+    }
+
+    public async Task MarkConversationReadAsync(string conversationId)
+    {
+        if (string.IsNullOrEmpty(conversationId))
+            return;
+        if (_conversations.TryGetValue(conversationId, out var current) && !current.Unread)
+            return;
+        if (!_readInFlight.Add(conversationId))
+            return;
+
+        try
+        {
+            if (current is not null)
+            {
+                _conversations[conversationId] = current with
+                {
+                    Unread = false,
+                    LastReadAt = DateTimeOffset.UtcNow
+                };
+            }
+
+            var updated = await _api.MarkConversationReadAsync(conversationId);
+            if (updated is not null)
+                MergeConversations([updated]);
+            else if (current is not null)
+                _conversations[conversationId] = current;
+        }
+        finally
+        {
+            _readInFlight.Remove(conversationId);
+            Notify();
+        }
     }
 
     public async Task SaveMeAsync(UpdateMeRequest request)
@@ -544,6 +592,43 @@ public sealed class AppState : IAsyncDisposable
         if (response?.Voicemails is { } list)
             MergeVoicemails(list);
         Notify();
+    }
+
+    public async Task MarkVoicemailListenedAsync(string id)
+    {
+        if (string.IsNullOrEmpty(id))
+            return;
+        if (_voicemails.TryGetValue(id, out var existing) && existing.ListenedAt is not null)
+            return;
+
+        if (existing is not null)
+        {
+            _voicemails[id] = existing with { ListenedAt = DateTimeOffset.UtcNow };
+            Notify();
+        }
+
+        var updated = await _api.MarkVoicemailListenedAsync(id);
+        if (updated is not null)
+            MergeVoicemails([updated]);
+        else if (existing is not null)
+            _voicemails[id] = existing;
+        Notify();
+    }
+
+    public async Task<bool> DeleteVoicemailAsync(string id)
+    {
+        ActionError = null;
+        var deleted = await _api.DeleteVoicemailAsync(id);
+        if (!deleted)
+        {
+            ActionError = "Could not delete voicemail.";
+            Notify();
+            return false;
+        }
+
+        _voicemails.Remove(id);
+        Notify();
+        return true;
     }
 
     public async Task LoadThreadAsync(string conversationId)
@@ -799,6 +884,14 @@ public sealed class AppState : IAsyncDisposable
             MergeCalls(sync.Calls);
         if (sync.Voicemails is not null)
             MergeVoicemails(sync.Voicemails);
+        if (sync.RemovedVoicemailIds is not null)
+        {
+            foreach (var id in sync.RemovedVoicemailIds)
+            {
+                if (!string.IsNullOrEmpty(id))
+                    _voicemails.Remove(id);
+            }
+        }
     }
 
     private void MergeConversations(IEnumerable<ConversationDto> conversations)

@@ -10,6 +10,7 @@ import { handleConversationRelaySocket, handleRelayAction } from "./conversation
 import {
   DEFAULT_HOLD_MUSIC_URL,
   HOLD_MUSIC_URL_MAX_LEN,
+  deleteVoicemailRecord,
   getCallByTwilioSid,
   getClientById,
   getConversation,
@@ -23,6 +24,8 @@ import {
   listConversations,
   listMessages,
   listVoicemails,
+  markConversationRead,
+  markVoicemailListened,
   nowIso,
   revokeClient,
   saveClientPush,
@@ -46,7 +49,9 @@ import {
   handleIncomingVoice,
   handleOutboundVoice,
   handleRecording,
+  handleSmsStatus,
   handleVoiceStatus,
+  originOf,
   parseFormParams,
   sendSms,
   verifyTwilioSignature,
@@ -188,6 +193,8 @@ async function handleTwilio(
       return handleOutboundVoice(request, env, params);
     case "/twilio/sms/incoming":
       return handleIncomingSms(env, ctx, params);
+    case "/twilio/sms/status":
+      return handleSmsStatus(env, params);
     default:
       return new Response("Not Found", { status: 404 });
   }
@@ -361,12 +368,27 @@ async function handleApi(
           ...toVoicemail(row),
           fromE164: row.from_e164,
         })),
+        removedVoicemailIds: data.removedVoicemailIds,
       });
     }
 
     if (method === "GET" && path === "/api/conversations") {
       const conversations = await listConversations(env.DB);
       return json(request, { conversations: conversations.map(toConversation) });
+    }
+
+    const conversationRead = path.match(/^\/api\/conversations\/([^/]+)\/read$/);
+    if (method === "POST" && conversationRead) {
+      const id = decodeURIComponent(conversationRead[1]);
+      const existing = await getConversation(env.DB, id);
+      if (!existing) {
+        return json(request, { error: "Not found" }, 404);
+      }
+      const updated = await markConversationRead(env.DB, id, nowIso());
+      if (!updated) {
+        return json(request, { error: "Not found" }, 404);
+      }
+      return json(request, toConversation(updated));
     }
 
     const conversationMessages = path.match(/^\/api\/conversations\/([^/]+)\/messages$/);
@@ -387,9 +409,9 @@ async function handleApi(
       if (!to || !text) {
         return json(request, { error: "to and body are required" }, 400);
       }
-      const sent = await sendSms(env, to, text);
+      const sent = await sendSms(env, to, text, `${originOf(request)}/twilio/sms/status`);
       const createdAt = nowIso();
-      const conversation = await upsertConversation(env.DB, to, createdAt, text);
+      const conversation = await upsertConversation(env.DB, to, createdAt, text, { markRead: true });
       const message = {
         id: crypto.randomUUID(),
         conversation_id: conversation.id,
@@ -397,8 +419,12 @@ async function handleApi(
         from_e164: env.TWILIO_PHONE_NUMBER || "",
         to_e164: to,
         body: text,
-        twilio_sid: sent.sid,
+        twilio_sid: sent.ok ? sent.sid : null,
+        delivery_status: sent.ok ? sent.status : ("failed" as const),
+        error_code: sent.ok ? null : sent.code,
+        error_message: sent.ok ? null : sent.error,
         created_at: createdAt,
+        updated_at: createdAt,
       };
       await insertMessage(env.DB, message);
       return json(request, toMessage(message), 201);
@@ -476,6 +502,39 @@ async function handleApi(
         headers.set("Content-Length", String(object.size));
       }
       return withCors(request, new Response(object.body, { status: 200, headers }));
+    }
+
+    const listenedMatch = path.match(/^\/api\/voicemails\/([^/]+)\/listened$/);
+    if (method === "POST" && listenedMatch) {
+      const id = decodeURIComponent(listenedMatch[1]);
+      const updated = await markVoicemailListened(env.DB, id, nowIso());
+      if (!updated) {
+        return json(request, { error: "Not found" }, 404);
+      }
+      return json(request, { ...toVoicemail(updated), fromE164: updated.from_e164 });
+    }
+
+    const voicemailMatch = path.match(/^\/api\/voicemails\/([^/]+)$/);
+    if (method === "DELETE" && voicemailMatch) {
+      const id = decodeURIComponent(voicemailMatch[1]);
+      const voicemail = await getVoicemail(env.DB, id);
+      if (!voicemail) {
+        return json(request, { error: "Not found" }, 404);
+      }
+      try {
+        await env.VOICEMAIL.delete(voicemail.r2_key);
+      } catch (error) {
+        console.error(
+          JSON.stringify({
+            message: "voicemail r2 delete failed",
+            voicemailId: id,
+            error: error instanceof Error ? error.message : String(error),
+          }),
+        );
+        return json(request, { error: "Could not delete the recording. Try again." }, 502);
+      }
+      await deleteVoicemailRecord(env.DB, id, nowIso());
+      return noContent(request);
     }
 
     if (method === "GET" && path === "/api/push/vapid") {

@@ -27,7 +27,20 @@ export type ConversationRow = {
   peer_e164: string;
   last_message_at: string | null;
   last_body: string | null;
+  /** Household seen. Null until someone opens the thread or sends a reply. */
+  last_read_at: string | null;
+  /** Present when the row was selected with the unread expression. 1 = unread. */
+  unread?: number;
 };
+
+export type MessageDeliveryStatus =
+  | "queued"
+  | "sending"
+  | "sent"
+  | "delivered"
+  | "undelivered"
+  | "failed"
+  | "received";
 
 export type MessageRow = {
   id: string;
@@ -37,7 +50,11 @@ export type MessageRow = {
   to_e164: string;
   body: string | null;
   twilio_sid: string | null;
+  delivery_status: MessageDeliveryStatus;
+  error_code: string | null;
+  error_message: string | null;
   created_at: string;
+  updated_at: string;
 };
 
 export type CallRow = {
@@ -63,6 +80,8 @@ export type VoicemailRow = {
   r2_key: string;
   duration_sec: number | null;
   created_at: string;
+  listened_at: string | null;
+  updated_at: string;
 };
 
 export type MeJson = {
@@ -90,6 +109,9 @@ export type ConversationJson = {
   peerE164: string;
   lastMessageAt: string | null;
   lastBody: string | null;
+  lastReadAt: string | null;
+  /** True when an inbound message is newer than the household last_read_at. */
+  unread: boolean;
 };
 
 export type MessageJson = {
@@ -100,7 +122,11 @@ export type MessageJson = {
   toE164: string;
   body: string | null;
   twilioSid: string | null;
+  deliveryStatus: MessageDeliveryStatus;
+  errorCode: string | null;
+  errorMessage: string | null;
   createdAt: string;
+  updatedAt: string;
 };
 
 export type CallJson = {
@@ -138,6 +164,7 @@ export type VoicemailJson = {
   callId: string;
   durationSec: number | null;
   createdAt: string;
+  listenedAt: string | null;
 };
 
 export type VoicemailListJson = VoicemailJson & {
@@ -182,6 +209,8 @@ export function toConversation(row: ConversationRow): ConversationJson {
     peerE164: row.peer_e164,
     lastMessageAt: row.last_message_at,
     lastBody: row.last_body,
+    lastReadAt: row.last_read_at,
+    unread: row.unread === 1,
   };
 }
 
@@ -194,7 +223,11 @@ export function toMessage(row: MessageRow): MessageJson {
     toE164: row.to_e164,
     body: row.body,
     twilioSid: row.twilio_sid,
+    deliveryStatus: row.delivery_status,
+    errorCode: row.error_code,
+    errorMessage: row.error_message,
     createdAt: row.created_at,
+    updatedAt: row.updated_at,
   };
 }
 
@@ -216,12 +249,15 @@ export function toCall(row: CallRow): CallJson {
   };
 }
 
-export function toVoicemail(row: Pick<VoicemailRow, "id" | "call_id" | "duration_sec" | "created_at">): VoicemailJson {
+export function toVoicemail(
+  row: Pick<VoicemailRow, "id" | "call_id" | "duration_sec" | "created_at" | "listened_at">,
+): VoicemailJson {
   return {
     id: row.id,
     callId: row.call_id,
     durationSec: row.duration_sec,
     createdAt: row.created_at,
+    listenedAt: row.listened_at,
   };
 }
 
@@ -466,23 +502,75 @@ export async function listPushClients(db: D1Database): Promise<PushClientRow[]> 
   return result.results;
 }
 
+/** Household unread: an inbound message newer than conversations.last_read_at. */
+const CONVERSATION_UNREAD_SQL = `CASE WHEN EXISTS (
+         SELECT 1 FROM messages m
+         WHERE m.conversation_id = c.id
+           AND m.direction = 'inbound'
+           AND m.created_at > COALESCE(c.last_read_at, '')
+       ) THEN 1 ELSE 0 END`;
+
+const CONVERSATION_SELECT = `SELECT c.*, ${CONVERSATION_UNREAD_SQL} AS unread FROM conversations c`;
+
+const DELIVERY_RANK: Record<MessageDeliveryStatus, number> = {
+  queued: 1,
+  sending: 2,
+  sent: 3,
+  delivered: 4,
+  received: 4,
+  undelivered: 5,
+  failed: 5,
+};
+
+/** Map Twilio MessageStatus onto the stored set. Unknown values are ignored. */
+export function normalizeDeliveryStatus(raw: string | null | undefined): MessageDeliveryStatus | null {
+  switch ((raw ?? "").trim().toLowerCase()) {
+    case "accepted":
+    case "scheduled":
+    case "queued":
+      return "queued";
+    case "sending":
+      return "sending";
+    case "sent":
+      return "sent";
+    case "delivered":
+    case "read":
+    case "partially_delivered":
+      return "delivered";
+    case "receiving":
+    case "received":
+      return "received";
+    case "undelivered":
+    case "canceled":
+    case "cancelled":
+      return "undelivered";
+    case "failed":
+      return "failed";
+    default:
+      return null;
+  }
+}
+
 export async function upsertConversation(
   db: D1Database,
   peerE164: string,
   lastMessageAt: string,
   lastBody: string,
+  options?: { markRead?: boolean },
 ): Promise<ConversationRow> {
+  const markRead = options?.markRead ? 1 : 0;
   const id = crypto.randomUUID();
   const row = await db
     .prepare(
-      `INSERT INTO conversations (id, peer_e164, last_message_at, last_body)
-       VALUES (?, ?, ?, ?)
+      `INSERT INTO conversations (id, peer_e164, last_message_at, last_body, last_read_at)
+       VALUES (?, ?, ?, ?, CASE WHEN ? THEN ? ELSE NULL END)
        ON CONFLICT(peer_e164) DO UPDATE SET
          last_message_at = excluded.last_message_at,
-         last_body = excluded.last_body
+         last_body = excluded.last_body,
+         last_read_at = CASE WHEN ? THEN excluded.last_message_at ELSE conversations.last_read_at END
        RETURNING *`,
     )
-    .bind(id, peerE164, lastMessageAt, lastBody)
+    .bind(id, peerE164, lastMessageAt, lastBody, markRead, lastMessageAt, markRead)
     .first<ConversationRow>();
   if (!row) {
     throw new Error("conversation upsert failed");
@@ -490,14 +578,13 @@ export async function upsertConversation(
   return row;
 }
 
-export async function insertMessage(
-  db: D1Database,
-  row: Omit<MessageRow, "body"> & { body: string | null },
-): Promise<void> {
+export async function insertMessage(db: D1Database, row: MessageRow): Promise<void> {
   await db
     .prepare(
-      `INSERT INTO messages (id, conversation_id, direction, from_e164, to_e164, body, twilio_sid, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO messages (
+         id, conversation_id, direction, from_e164, to_e164, body, twilio_sid,
+         delivery_status, error_code, error_message, created_at, updated_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
     .bind(
       row.id,
@@ -507,23 +594,78 @@ export async function insertMessage(
       row.to_e164,
       row.body,
       row.twilio_sid,
+      row.delivery_status,
+      row.error_code,
+      row.error_message,
       row.created_at,
+      row.updated_at,
     )
     .run();
+}
+
+/**
+ * Apply a Twilio status callback without moving a message backwards
+ * (delivered stays delivered; a later queued callback is ignored).
+ * Failures may replace an in-progress status. Inbound rows are left alone.
+ */
+export async function updateMessageDelivery(
+  db: D1Database,
+  twilioSid: string,
+  status: MessageDeliveryStatus,
+  errorCode: string | null,
+  errorMessage: string | null,
+  updatedAt: string,
+): Promise<boolean> {
+  const failure = status === "failed" || status === "undelivered" ? 1 : 0;
+  const result = await db
+    .prepare(
+      `UPDATE messages
+       SET delivery_status = ?,
+           error_code = CASE WHEN ? THEN ? ELSE NULL END,
+           error_message = CASE WHEN ? THEN ? ELSE NULL END,
+           updated_at = ?
+       WHERE twilio_sid = ?
+         AND direction = 'outbound'
+         AND (
+           CASE delivery_status
+             WHEN 'queued' THEN 1
+             WHEN 'sending' THEN 2
+             WHEN 'sent' THEN 3
+             WHEN 'delivered' THEN 4
+             WHEN 'received' THEN 4
+             WHEN 'undelivered' THEN 5
+             WHEN 'failed' THEN 5
+             ELSE 0
+           END
+         ) <= ?`,
+    )
+    .bind(status, failure, errorCode, failure, errorMessage, updatedAt, twilioSid, DELIVERY_RANK[status])
+    .run();
+  return (result.meta.changes ?? 0) > 0;
 }
 
 export async function listConversations(db: D1Database): Promise<ConversationRow[]> {
   const result = await db
     .prepare(
-      `SELECT * FROM conversations
-       ORDER BY last_message_at IS NULL, last_message_at DESC`,
+      `${CONVERSATION_SELECT}
+       ORDER BY c.last_message_at IS NULL, c.last_message_at DESC`,
     )
     .all<ConversationRow>();
   return result.results;
 }
 
 export async function getConversation(db: D1Database, id: string): Promise<ConversationRow | null> {
-  return db.prepare(`SELECT * FROM conversations WHERE id = ?`).bind(id).first<ConversationRow>();
+  return db.prepare(`${CONVERSATION_SELECT} WHERE c.id = ?`).bind(id).first<ConversationRow>();
+}
+
+/** Any household member opening the thread marks it seen for everyone. */
+export async function markConversationRead(
+  db: D1Database,
+  id: string,
+  readAt: string,
+): Promise<ConversationRow | null> {
+  await db.prepare(`UPDATE conversations SET last_read_at = ? WHERE id = ?`).bind(readAt, id).run();
+  return getConversation(db, id);
 }
 
 export async function listMessages(db: D1Database, conversationId: string): Promise<MessageRow[]> {
@@ -729,21 +871,22 @@ export function toAgentTurn(row: AgentTurnRow): AgentTurnJson {
   };
 }
 
-export async function insertVoicemail(
-  db: D1Database,
-  row: VoicemailRow,
-): Promise<void> {
+export async function insertVoicemail(db: D1Database, row: VoicemailRow): Promise<void> {
   await db
     .prepare(
-      `INSERT INTO voicemails (id, call_id, r2_key, duration_sec, created_at)
-       VALUES (?, ?, ?, ?, ?)`,
+      `INSERT INTO voicemails (id, call_id, r2_key, duration_sec, created_at, listened_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
     )
-    .bind(row.id, row.call_id, row.r2_key, row.duration_sec, row.created_at)
+    .bind(row.id, row.call_id, row.r2_key, row.duration_sec, row.created_at, row.listened_at, row.updated_at)
     .run();
 }
 
 export async function getVoicemail(db: D1Database, id: string): Promise<VoicemailRow | null> {
   return db.prepare(`SELECT * FROM voicemails WHERE id = ?`).bind(id).first<VoicemailRow>();
+}
+
+export async function getVoicemailByR2Key(db: D1Database, r2Key: string): Promise<VoicemailRow | null> {
+  return db.prepare(`SELECT * FROM voicemails WHERE r2_key = ?`).bind(r2Key).first<VoicemailRow>();
 }
 
 export async function listVoicemails(db: D1Database): Promise<Array<VoicemailRow & { from_e164: string | null }>> {
@@ -758,6 +901,56 @@ export async function listVoicemails(db: D1Database): Promise<Array<VoicemailRow
   return result.results;
 }
 
+export async function getVoicemailDetail(
+  db: D1Database,
+  id: string,
+): Promise<(VoicemailRow & { from_e164: string | null }) | null> {
+  return db
+    .prepare(
+      `SELECT v.*, c.from_e164 AS from_e164
+       FROM voicemails v
+       LEFT JOIN calls c ON c.id = v.call_id
+       WHERE v.id = ?`,
+    )
+    .bind(id)
+    .first<VoicemailRow & { from_e164: string | null }>();
+}
+
+/** First play wins. Later calls keep the original listened_at. */
+export async function markVoicemailListened(
+  db: D1Database,
+  id: string,
+  listenedAt: string,
+): Promise<(VoicemailRow & { from_e164: string | null }) | null> {
+  await db
+    .prepare(
+      `UPDATE voicemails
+       SET listened_at = COALESCE(listened_at, ?),
+           updated_at = CASE WHEN listened_at IS NULL THEN ? ELSE updated_at END
+       WHERE id = ?`,
+    )
+    .bind(listenedAt, listenedAt, id)
+    .run();
+  return getVoicemailDetail(db, id);
+}
+
+/**
+ * Remove the D1 row and write a tombstone in one batch.
+ * Caller deletes the R2 object first and only calls this after that succeeds.
+ */
+export async function deleteVoicemailRecord(db: D1Database, id: string, deletedAt: string): Promise<void> {
+  await db.batch([
+    db.prepare(`DELETE FROM voicemails WHERE id = ?`).bind(id),
+    db
+      .prepare(
+        `INSERT INTO voicemail_deletions (id, deleted_at)
+         VALUES (?, ?)
+         ON CONFLICT(id) DO UPDATE SET deleted_at = excluded.deleted_at`,
+      )
+      .bind(id, deletedAt),
+  ]);
+}
+
 export async function syncSince(
   db: D1Database,
   since: string,
@@ -766,14 +959,19 @@ export async function syncSince(
   messages: MessageRow[];
   calls: CallRow[];
   voicemails: Array<VoicemailRow & { from_e164: string | null }>;
+  removedVoicemailIds: string[];
 }> {
-  const [conversations, messages, calls, voicemails] = await Promise.all([
+  const [conversations, messages, calls, voicemails, removed] = await Promise.all([
     db
-      .prepare(`SELECT * FROM conversations WHERE last_message_at > ? ORDER BY last_message_at ASC`)
-      .bind(since)
+      .prepare(
+        `${CONVERSATION_SELECT}
+         WHERE c.last_message_at > ? OR c.last_read_at > ?
+         ORDER BY c.last_message_at ASC`,
+      )
+      .bind(since, since)
       .all<ConversationRow>(),
     db
-      .prepare(`SELECT * FROM messages WHERE created_at > ? ORDER BY created_at ASC`)
+      .prepare(`SELECT * FROM messages WHERE updated_at > ? ORDER BY updated_at ASC`)
       .bind(since)
       .all<MessageRow>(),
     db
@@ -789,16 +987,21 @@ export async function syncSince(
         `SELECT v.*, c.from_e164 AS from_e164
          FROM voicemails v
          LEFT JOIN calls c ON c.id = v.call_id
-         WHERE v.created_at > ?
-         ORDER BY v.created_at ASC`,
+         WHERE v.updated_at > ?
+         ORDER BY v.updated_at ASC`,
       )
       .bind(since)
       .all<VoicemailRow & { from_e164: string | null }>(),
+    db
+      .prepare(`SELECT id FROM voicemail_deletions WHERE deleted_at > ? ORDER BY deleted_at ASC`)
+      .bind(since)
+      .all<{ id: string }>(),
   ]);
   return {
     conversations: conversations.results,
     messages: messages.results,
     calls: calls.results,
     voicemails: voicemails.results,
+    removedVoicemailIds: removed.results.map((row) => row.id),
   };
 }

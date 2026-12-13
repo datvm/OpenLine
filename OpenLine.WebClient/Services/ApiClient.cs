@@ -85,6 +85,9 @@ public sealed class ApiClient
     public Task<MessageDto?> SendSmsAsync(string to, string body, CancellationToken ct = default) =>
         SendAsync<MessageDto>(HttpMethod.Post, "api/sms", new SendSmsRequest(to, body), ct: ct);
 
+    public Task<ConversationDto?> MarkConversationReadAsync(string id, CancellationToken ct = default) =>
+        SendAsync<ConversationDto>(HttpMethod.Post, $"api/conversations/{Uri.EscapeDataString(id)}/read", ct: ct);
+
     public Task<CallsResponse?> GetCallsAsync(CancellationToken ct = default) =>
         SendAsync<CallsResponse>(HttpMethod.Get, "api/calls", ct: ct);
 
@@ -121,6 +124,50 @@ public sealed class ApiClient
 
     public Task<VoicemailsResponse?> GetVoicemailsAsync(CancellationToken ct = default) =>
         SendAsync<VoicemailsResponse>(HttpMethod.Get, "api/voicemails", ct: ct);
+
+    public Task<VoicemailDto?> MarkVoicemailListenedAsync(string id, CancellationToken ct = default) =>
+        SendAsync<VoicemailDto>(HttpMethod.Post, $"api/voicemails/{Uri.EscapeDataString(id)}/listened", ct: ct);
+
+    /// <summary>204 is success. The generic sender treats No Content as default(bool), which is false.</summary>
+    public async Task<bool> DeleteVoicemailAsync(string id, CancellationToken ct = default)
+    {
+        var request = new HttpRequestMessage(HttpMethod.Delete, $"api/voicemails/{Uri.EscapeDataString(id)}");
+        request.SetBrowserRequestCredentials(BrowserRequestCredentials.Include);
+        request.SetBrowserRequestCache(BrowserRequestCache.NoStore);
+        if (!string.IsNullOrEmpty(ClientIdentity)
+            && !request.Headers.Contains("X-OpenLine-Client"))
+        {
+            request.Headers.TryAddWithoutValidation("X-OpenLine-Client", ClientIdentity);
+        }
+
+        try
+        {
+            using var response = await _http.SendAsync(request, ct);
+            if (response.IsSuccessStatusCode)
+            {
+                if (Unreachable)
+                {
+                    Unreachable = false;
+                    LastError = null;
+                    StatusChanged?.Invoke();
+                }
+
+                return true;
+            }
+
+            return false;
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException)
+        {
+            SetUnreachable();
+            return false;
+        }
+        catch
+        {
+            SetUnreachable();
+            return false;
+        }
+    }
 
     public Task<VapidDto?> GetVapidAsync(CancellationToken ct = default) =>
         SendAsync<VapidDto>(HttpMethod.Get, "api/push/vapid", ct: ct);

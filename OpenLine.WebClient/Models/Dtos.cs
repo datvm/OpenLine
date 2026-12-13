@@ -49,7 +49,9 @@ public sealed record ConversationDto(
     string Id,
     string? PeerE164,
     DateTimeOffset? LastMessageAt,
-    string? LastBody);
+    string? LastBody,
+    bool Unread = false,
+    DateTimeOffset? LastReadAt = null);
 
 public sealed record ConversationsResponse(IReadOnlyList<ConversationDto>? Conversations);
 
@@ -61,7 +63,11 @@ public sealed record MessageDto(
     string? ToE164,
     string? Body,
     string? TwilioSid,
-    DateTimeOffset CreatedAt);
+    DateTimeOffset CreatedAt,
+    string? DeliveryStatus = null,
+    string? ErrorCode = null,
+    string? ErrorMessage = null,
+    DateTimeOffset? UpdatedAt = null);
 
 public sealed record MessagesResponse(IReadOnlyList<MessageDto>? Messages);
 
@@ -122,7 +128,8 @@ public sealed record VoicemailDto(
     string? CallId,
     string? FromE164,
     int? DurationSec,
-    DateTimeOffset CreatedAt);
+    DateTimeOffset CreatedAt,
+    DateTimeOffset? ListenedAt = null);
 
 public sealed record VoicemailsResponse(IReadOnlyList<VoicemailDto>? Voicemails);
 
@@ -131,4 +138,5 @@ public sealed record SyncResponse(
     IReadOnlyList<ConversationDto>? Conversations,
     IReadOnlyList<MessageDto>? Messages,
     IReadOnlyList<CallDto>? Calls,
-    IReadOnlyList<VoicemailDto>? Voicemails);
+    IReadOnlyList<VoicemailDto>? Voicemails,
+    IReadOnlyList<string>? RemovedVoicemailIds = null);

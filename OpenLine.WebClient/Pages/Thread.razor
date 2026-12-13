@@ -19,9 +19,19 @@
             {
                 var outgoing = string.Equals(message.Direction, "outbound", StringComparison.OrdinalIgnoreCase)
                     || string.Equals(message.Direction, "outgoing", StringComparison.OrdinalIgnoreCase);
-                <li class="bubble @(outgoing ? "out" : "in")">
+                <li class="bubble @(outgoing ? "out" : "in") @(outgoing && Display.DeliveryFailed(message.DeliveryStatus) ? "failed" : null)">
                     <div class="bubble-body">@(message.Body ?? "")</div>
-                    <div class="bubble-meta">@Display.When(message.CreatedAt)</div>
+                    <div class="bubble-meta">
+                        @Display.When(message.CreatedAt)
+                        @if (outgoing && Display.DeliveryLabel(message.DeliveryStatus) is { } label)
+                        {
+                            <span class="@(Display.DeliveryFailed(message.DeliveryStatus) ? "delivery-failed" : null)"> · @label</span>
+                        }
+                    </div>
+                    @if (outgoing && Display.DeliveryFailed(message.DeliveryStatus) && !string.IsNullOrWhiteSpace(message.ErrorMessage))
+                    {
+                        <div class="bubble-error">@message.ErrorMessage</div>
+                    }
                 </li>
             }
         </ul>
@@ -64,13 +74,18 @@
     {
         Refresh();
         if (!string.IsNullOrEmpty(ConversationId))
+        {
             await State.LoadThreadAsync(ConversationId);
+            await State.MarkConversationReadAsync(ConversationId);
+        }
         Refresh();
     }
 
     private void OnChanged()
     {
         Refresh();
+        if (!string.IsNullOrEmpty(ConversationId) && State.Conversation(ConversationId)?.Unread == true)
+            _ = State.MarkConversationReadAsync(ConversationId);
         InvokeAsync(StateHasChanged);
     }
 

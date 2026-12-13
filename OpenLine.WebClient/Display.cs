@@ -58,6 +58,21 @@ public static class Display
     public static string CallPeer(CallDto call) =>
         DirectionIsInbound(call.Direction) ? Phone(call.FromE164) : Phone(call.ToE164);
 
+    public static string? DeliveryLabel(string? status) => (status ?? "").ToLowerInvariant() switch
+    {
+        "queued" or "sending" => "Sending",
+        "sent" => "Sent",
+        "delivered" => "Delivered",
+        "undelivered" or "failed" => "Not sent",
+        _ => null
+    };
+
+    public static bool DeliveryFailed(string? status)
+    {
+        var value = (status ?? "").ToLowerInvariant();
+        return value is "undelivered" or "failed";
+    }
+
     public static bool DirectionIsInbound(string? direction) =>
         string.Equals(direction, "inbound", StringComparison.OrdinalIgnoreCase)
         || string.Equals(direction, "incoming", StringComparison.OrdinalIgnoreCase);
