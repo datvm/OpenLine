@@ -215,7 +215,7 @@ npx wrangler d1 migrations apply openline --remote
 
 R2 bucket `openline-voicemail` is created automatically on first deploy if missing (`r2_buckets` in `wrangler.jsonc`). Enable R2 in the dashboard if bucket creation fails with error `10042`.
 
-Secrets (production Worker `openline`). Confirm names before cutover; `secret put` only replaces a missing name (section 3). Do not rotate a secret that is already listed:
+Secrets (production Worker `openline`). Confirm names before cutover. Run `secret put` only for a name that is missing (section 3). `secret put` overwrites a secret that is already set:
 
 ```bash
 npx wrangler secret list
