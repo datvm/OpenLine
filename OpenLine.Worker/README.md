@@ -82,40 +82,66 @@ npm run typecheck
 
 ## 4. Cloudflare Access
 
-`/api/*` requires Access. `/twilio/*` must stay public so Twilio can POST webhooks (signatures are verified with `X-Twilio-Signature`).
+`/api/*` and the Pages UI require Access. `/twilio/*` must stay public so Twilio can POST webhooks (signatures are verified with `X-Twilio-Signature`). Worker routes in `wrangler.jsonc` do not bypass Access.
 
-Recommended setup (self-hosted Access app on the same hostname as Pages):
+Production already has two self-hosted applications on team `lukevo.cloudflareaccess.com`:
 
-1. Zero Trust → Access → Applications → Add **Self-hosted**.
-2. Application domain: your site hostname (for example `openline.example.com`).
-3. Identity: **One-time PIN** plus **passkeys** (WebAuthn). Restrict to household emails.
-4. Add a **Bypass** policy for path `/twilio*` so Twilio webhooks are not challenged.
-5. Protect `/api*` (and the Blazor UI) with the login policy.
-6. Copy the Application Audience (AUD) tag and team domain into Worker **vars** (not secrets) in `wrangler.jsonc` or the dashboard:
+| Application | What it covers | Policy |
+| --- | --- | --- |
+| **OpenLine** (`0699adc0-3377-4f67-b1dd-e0612dda0a1d`) | `openline.lukevo.com`, `openline.lukevo.workers.dev`, and the Pages hostnames | **OpenLine household** (Allow). Identity providers: One-time PIN and Passkeys. |
+| **OpenLine Twilio webhooks** (`369b6897-7afe-4ec5-b8b1-10d4e0d5e848`) | `openline.lukevo.workers.dev/twilio*` only | **Bypass Twilio webhooks** (Bypass, Everyone) |
 
-```jsonc
-"vars": {
-  "POLICY_AUD": "<aud tag>",
-  "TEAM_DOMAIN": "https://<team>.cloudflareaccess.com"
-}
+`vars.POLICY_AUD` in `wrangler.jsonc` is the **OpenLine** audience (`02ffe05e1ad0911c688f78b2171cd6ab57696871837703a7a80bf9144b6291fd`). Leave it. The bypass application's audience (`3f8da2abe610eb2e535505108ec9627c0ac5f9069f0a0afab4b9b9bbb1464a41`) must not be copied into `POLICY_AUD`. `TEAM_DOMAIN` stays `https://lukevo.cloudflareaccess.com`.
+
+The Worker prefers `ctx.access.getIdentity()` for the signed-in email and upserts `users` on first seen. If `ctx.access` is unavailable, it validates `Cf-Access-Jwt-Assertion` with `POLICY_AUD` and `TEAM_DOMAIN`. `/twilio/*` never calls that check. `wrangler.jsonc` includes `access.dev` so `wrangler dev` simulates `dev@localhost`. Remove that block to test unauthenticated 401s.
+
+### Bypass `openline.lukevo.com/twilio*`
+
+`openline.lukevo.workers.dev/twilio/voice/incoming` already reaches the Worker (GET `405`, unsigned POST `403`). The same path on `openline.lukevo.com` still returns `302` to `https://lukevo.cloudflareaccess.com/cdn-cgi/access/login/openline.lukevo.com`. Add the custom hostname to the existing bypass application. Do not add a second Bypass app, and do not put a Bypass policy on **OpenLine** (that application has no path, so Everyone would open the UI and `/api`).
+
+1. Zero Trust → **Access controls** → **Applications** (older nav: Access → Applications).
+2. Open **OpenLine Twilio webhooks** → **Edit**.
+3. Add a public hostname and leave the existing `openline.lukevo.workers.dev/twilio*` row in place:
+   - Subdomain: `openline`
+   - Domain: `lukevo.com`
+   - Path: `twilio*`
+   - The saved destination string must be `openline.lukevo.com/twilio*` (same `twilio*` suffix that already works on workers.dev). A path of `twilio` without `*` does not match `/twilio/voice/incoming`.
+4. Keep the only policy as **Bypass Twilio webhooks**: action **Bypass**, Include **Everyone**. Do not add an Allow policy on this application.
+5. Save the application. The checked-in target is [`access/twilio-webhook-bypass.jsonc`](access/twilio-webhook-bypass.jsonc). An API update replaces the whole application, so a PUT must send both destinations and the existing policy id.
+
+Do not turn on Workers & Pages → **openline** → **Access** “make this Worker private” / account-level Worker Access. That challenges every route, including the workers.dev bypass.
+
+### Prove the bypass before moving Twilio
+
+```bash
+# Worker reached, signature rejected. Not a 302 to cloudflareaccess.com.
+curl -sI -X POST https://openline.lukevo.com/twilio/voice/incoming
+
+# Method check. Expect 405 and Allow: POST.
+curl -sI https://openline.lukevo.com/twilio/voice/incoming
+
+# Login app still covers the API. Expect 302 to lukevo.cloudflareaccess.com.
+curl -sI https://openline.lukevo.com/api/me
 ```
 
-The Worker prefers `ctx.access.getIdentity()` for the signed-in email and upserts `users` on first seen. If `ctx.access` is unavailable (for example some Pages/assets setups), it falls back to validating `Cf-Access-Jwt-Assertion` with `POLICY_AUD` and `TEAM_DOMAIN`.
+Pass: the POST status is `403` and the response has no `Location` header (the Worker rejected the missing Twilio signature). GET is `405` with `Allow: POST`. `/api/me` is still `302`. Then switch the four Twilio console URLs in section 8. Child callbacks (`/twilio/voice/dial-complete`, `/twilio/voice/status`, `/twilio/voice/recording`) are built from the request host, so they follow whichever host received the webhook.
 
-`wrangler.jsonc` includes `access.dev` so `wrangler dev` simulates `dev@localhost` without a real Access app. Remove that block to test unauthenticated 401s.
+### Household login
+
+On application **OpenLine**, policy **OpenLine household** is the Allow list (email selector). One-time PIN and Passkeys are already selected. Add any other household address on that policy in the dashboard. Do not commit email addresses to git.
 
 ## 5. Twilio number and TwiML App
 
-Point the Twilio number and TwiML App at the Worker (custom domain, or a `workers.dev` URL for bring-up):
+HTTP method: **POST**. Twilio signs the full URL, so the console host must be the host that answered the curl check above.
 
-| Twilio setting | URL |
+| Twilio setting | Path |
 | --- | --- |
-| Phone number **A call comes in** (webhook) | `https://<host>/twilio/voice/incoming` |
-| Phone number **A message comes in** | `https://<host>/twilio/sms/incoming` |
-| TwiML App **Voice Request URL** | `https://<host>/twilio/voice/outbound` |
-| Optional status callback | `https://<host>/twilio/voice/status` |
+| Phone number **A call comes in** (webhook) | `/twilio/voice/incoming` |
+| Phone number **A message comes in** | `/twilio/sms/incoming` |
+| TwiML App **Voice Request URL** | `/twilio/voice/outbound` |
+| Optional status callback | `/twilio/voice/status` |
 
-HTTP method: **POST**. HTTP(S) is required; Twilio signatures are checked on every `/twilio/*` request.
+Section 8 has the production hosts. Until the custom-domain curl check passes, keep Twilio on `https://openline.lukevo.workers.dev`. After it passes, use `https://openline.lukevo.com`.
 
 ## Incoming calls (park then answer)
 
@@ -189,13 +215,13 @@ npx wrangler d1 migrations apply openline --remote
 
 R2 bucket `openline-voicemail` is created automatically on first deploy if missing (`r2_buckets` in `wrangler.jsonc`). Enable R2 in the dashboard if bucket creation fails with error `10042`.
 
-Secrets (production):
+Secrets (production Worker `openline`). Confirm names before cutover. Run `secret put` only for a name that is missing (section 3). `secret put` overwrites a secret that is already set:
 
 ```bash
-npx wrangler secret put TWILIO_ACCOUNT_SID
-# … TWILIO_AUTH_TOKEN, TWILIO_API_KEY, TWILIO_API_SECRET, TWILIO_TWIML_APP_SID, TWILIO_PHONE_NUMBER
-# VAPID_* (see section 3)
+npx wrangler secret list
 ```
+
+Required names: `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_API_KEY`, `TWILIO_API_SECRET`, `TWILIO_TWIML_APP_SID`, `TWILIO_PHONE_NUMBER`, `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT`.
 
 Ship Worker + UI:
 
@@ -207,16 +233,16 @@ npx wrangler pages deploy ../OpenLine.WebClient/bin/Release/net10.0/publish/wwwr
 
 **App:** `https://openline.lukevo.com` (Pages + Worker `/api` and `/twilio` routes). Fallback: `https://openline.lukevo.workers.dev`.
 
-**Twilio webhooks** (HTTP POST). Until Access bypass exists on the custom domain, use the workers.dev host so Twilio is not challenged:
+**Twilio webhooks** (HTTP POST). Leave these on workers.dev until section 4’s curl check against `openline.lukevo.com` passes. workers.dev is already bypassed:
 
-| Setting | URL |
+| Setting | URL until the custom-domain check passes |
 | --- | --- |
 | Number → A call comes in | `https://openline.lukevo.workers.dev/twilio/voice/incoming` |
 | Number → A message comes in | `https://openline.lukevo.workers.dev/twilio/sms/incoming` |
 | TwiML App → Voice Request URL | `https://openline.lukevo.workers.dev/twilio/voice/outbound` |
 | Optional status callback | `https://openline.lukevo.workers.dev/twilio/voice/status` |
 
-Access: protect the hostname; **Bypass** policy on path `/twilio*`. Set `vars.POLICY_AUD` and `vars.TEAM_DOMAIN` in `wrangler.jsonc` to match the login app (not the bypass app).
+After POST `https://openline.lukevo.com/twilio/voice/incoming` returns `403` from the Worker (not `302` to Access), set the same four fields to `https://openline.lukevo.com/twilio/...` with those paths. In the Twilio console that is Phone Numbers → the OpenLine number (Voice “A call comes in”, Messaging “A message comes in”) and Voice → TwiML Apps → the app in `TWILIO_TWIML_APP_SID` (Voice Request URL). Method stays **HTTP POST**.
 
 Confirm `observability.enabled` and `observability.traces.enabled` remain `true` in `wrangler.jsonc` (already set).
 
