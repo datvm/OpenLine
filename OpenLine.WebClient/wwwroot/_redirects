@@ -1,0 +1,8 @@
+# Cloudflare Pages SPA fallback for the Blazor WASM client.
+# Do not rewrite /api or /twilio — those are Worker routes in production
+# and are matched before Pages when the Worker is routed on this hostname.
+# More-specific prefixes listed first so they never fall through to index.html.
+
+/api/*    /api/:splat     200
+/twilio/* /twilio/:splat  200
+/*        /index.html     200

@@ -1,11 +1,11 @@
 {
-  "name": "OpenLine.WebClient",
-  "short_name": "OpenLine.WebClient",
+  "name": "OpenLine",
+  "short_name": "OpenLine",
   "id": "./",
   "start_url": "./",
   "display": "standalone",
-  "background_color": "#ffffff",
-  "theme_color": "#03173d",
+  "background_color": "#f4f4f2",
+  "theme_color": "#1a4f6b",
   "prefer_related_applications": false,
   "icons": [
     {

@@ -1,0 +1,436 @@
+import { requireUser } from "./auth";
+import {
+  getClientById,
+  getConversation,
+  getVoicemail,
+  insertClient,
+  insertMessage,
+  listCalls,
+  listClients,
+  listConversations,
+  listMessages,
+  listVoicemails,
+  nowIso,
+  revokeClient,
+  saveClientPush,
+  syncSince,
+  toCall,
+  toClient,
+  toConversation,
+  toMe,
+  toMessage,
+  toVoicemail,
+  updateUser,
+  upsertConversation,
+  type UserRow,
+} from "./db";
+import {
+  handleDialComplete,
+  handleIncomingSms,
+  handleIncomingVoice,
+  handleOutboundVoice,
+  handleRecording,
+  handleVoiceStatus,
+  parseFormParams,
+  sendSms,
+  verifyTwilioSignature,
+} from "./twilio";
+import { issueVoiceToken } from "./voice-token";
+
+const LOCAL_ORIGIN = /^https?:\/\/(localhost|127\.0\.0\.1):(5\d{3}|7\d{3})$/;
+
+function allowedOrigin(origin: string | null): string | null {
+  if (!origin) {
+    return null;
+  }
+  if (LOCAL_ORIGIN.test(origin)) {
+    return origin;
+  }
+  return null;
+}
+
+function withCors(request: Request, response: Response): Response {
+  const origin = allowedOrigin(request.headers.get("Origin"));
+  if (!origin) {
+    return response;
+  }
+  const headers = new Headers(response.headers);
+  headers.set("Access-Control-Allow-Origin", origin);
+  headers.set("Access-Control-Allow-Credentials", "true");
+  headers.set("Access-Control-Allow-Methods", "GET, PUT, POST, DELETE, OPTIONS");
+  headers.set(
+    "Access-Control-Allow-Headers",
+    "Content-Type, X-OpenLine-Client, Cf-Access-Jwt-Assertion, CF-Access-Client-Id, CF-Access-Client-Secret, Authorization",
+  );
+  headers.set("Access-Control-Expose-Headers", "Content-Type, Content-Length");
+  headers.set("Vary", "Origin");
+  return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
+}
+
+function corsPreflight(request: Request): Response {
+  return withCors(request, new Response(null, { status: 204 }));
+}
+
+function json(request: Request, data: unknown, status = 200): Response {
+  return withCors(request, Response.json(data, { status }));
+}
+
+function noContent(request: Request): Response {
+  return withCors(request, new Response(null, { status: 204 }));
+}
+
+function asBool(value: unknown): boolean | undefined {
+  if (typeof value === "boolean") {
+    return value;
+  }
+  if (value === 1 || value === "1" || value === "true") {
+    return true;
+  }
+  if (value === 0 || value === "0" || value === "false") {
+    return false;
+  }
+  return undefined;
+}
+
+function randomAlnum(length: number): string {
+  const alphabet = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+  const bytes = crypto.getRandomValues(new Uint8Array(length));
+  let out = "";
+  for (const byte of bytes) {
+    out += alphabet[byte % alphabet.length];
+  }
+  return out;
+}
+
+function makeClientIdentity(email: string): string {
+  const local = (email.split("@")[0] ?? "user").replace(/[^A-Za-z0-9_]/g, "_");
+  const collapsed = local.replace(/_+/g, "_").replace(/^_|_$/g, "") || "user";
+  const suffix = randomAlnum(4);
+  const prefixBudget = 121 - ("_web_" + suffix).length;
+  const prefix = collapsed.slice(0, Math.max(1, prefixBudget));
+  return `${prefix}_web_${suffix}`.replace(/[^A-Za-z0-9_]/g, "");
+}
+
+async function readJson<T>(request: Request): Promise<T> {
+  return (await request.json()) as T;
+}
+
+async function handleTwilio(
+  request: Request,
+  env: Env,
+  ctx: ExecutionContext,
+  path: string,
+): Promise<Response> {
+  if (request.method !== "POST") {
+    return new Response("Method Not Allowed", { status: 405, headers: { Allow: "POST" } });
+  }
+
+  const raw = await request.text();
+  const params = parseFormParams(raw);
+  if (!verifyTwilioSignature(request, env, params)) {
+    console.error(JSON.stringify({ message: "invalid twilio signature", path }));
+    return new Response("Forbidden", { status: 403 });
+  }
+
+  switch (path) {
+    case "/twilio/voice/incoming":
+      return handleIncomingVoice(request, env, ctx, params);
+    case "/twilio/voice/dial-complete":
+      return handleDialComplete(request, env, params);
+    case "/twilio/voice/status":
+      return handleVoiceStatus(env, params);
+    case "/twilio/voice/recording":
+      return handleRecording(env, ctx, params);
+    case "/twilio/voice/outbound":
+      return handleOutboundVoice(request, env, params);
+    case "/twilio/sms/incoming":
+      return handleIncomingSms(env, ctx, params);
+    default:
+      return new Response("Not Found", { status: 404 });
+  }
+}
+
+async function handleApi(
+  request: Request,
+  env: Env,
+  ctx: ExecutionContext,
+  path: string,
+): Promise<Response> {
+  if (request.method === "OPTIONS") {
+    return corsPreflight(request);
+  }
+
+  const userOrResponse = await requireUser(request, env, ctx);
+  if (userOrResponse instanceof Response) {
+    return withCors(request, userOrResponse);
+  }
+  const user = userOrResponse;
+
+  const url = new URL(request.url);
+  const method = request.method;
+
+  try {
+    if (method === "GET" && path === "/api/me") {
+      return json(request, toMe(user));
+    }
+
+    if (method === "PUT" && path === "/api/me") {
+      const body = await readJson<{
+        name?: string;
+        notifySms?: boolean;
+        notifyCalls?: boolean;
+        doNotRing?: boolean;
+        ringTimeoutSec?: number;
+      }>(request);
+      const patch: Parameters<typeof updateUser>[2] = {};
+      if (body && typeof body === "object") {
+        if ("name" in body && typeof body.name === "string") {
+          patch.name = body.name;
+        }
+        if ("notifySms" in body) {
+          const value = asBool(body.notifySms);
+          if (value !== undefined) {
+            patch.notifySms = value;
+          }
+        }
+        if ("notifyCalls" in body) {
+          const value = asBool(body.notifyCalls);
+          if (value !== undefined) {
+            patch.notifyCalls = value;
+          }
+        }
+        if ("doNotRing" in body) {
+          const value = asBool(body.doNotRing);
+          if (value !== undefined) {
+            patch.doNotRing = value;
+          }
+        }
+        if ("ringTimeoutSec" in body && typeof body.ringTimeoutSec === "number" && Number.isFinite(body.ringTimeoutSec)) {
+          patch.ringTimeoutSec = Math.max(1, Math.min(120, Math.round(body.ringTimeoutSec)));
+        }
+      }
+      const updated = await updateUser(env.DB, user.email, patch);
+      return json(request, toMe(updated));
+    }
+
+    if (method === "POST" && path === "/api/clients") {
+      const body = await readJson<{ label?: string }>(request);
+      const label = typeof body.label === "string" && body.label.trim() ? body.label.trim() : "Web";
+      const created = await createClientWithRetry(env.DB, user, label);
+      return json(request, created, 201);
+    }
+
+    if (method === "GET" && path === "/api/clients") {
+      const clients = await listClients(env.DB);
+      return json(request, { clients: clients.map(toClient) });
+    }
+
+    const clientMatch = path.match(/^\/api\/clients\/([^/]+)$/);
+    if (method === "DELETE" && clientMatch) {
+      const id = decodeURIComponent(clientMatch[1]);
+      const existing = await getClientById(env.DB, id);
+      if (!existing) {
+        return json(request, { error: "Not found" }, 404);
+      }
+      await revokeClient(env.DB, id, nowIso());
+      return noContent(request);
+    }
+
+    const pushMatch = path.match(/^\/api\/clients\/([^/]+)\/push$/);
+    if (method === "PUT" && pushMatch) {
+      const id = decodeURIComponent(pushMatch[1]);
+      const client = await getClientById(env.DB, id);
+      if (!client || client.revoked_at) {
+        return json(request, { error: "Not found" }, 404);
+      }
+      if (client.user_email !== user.email) {
+        return json(request, { error: "Forbidden" }, 403);
+      }
+      const body = await readJson<{ endpoint?: string; p256dh?: string; auth?: string }>(request);
+      if (!body.endpoint || !body.p256dh || !body.auth) {
+        return json(request, { error: "endpoint, p256dh, and auth are required" }, 400);
+      }
+      const saved = await saveClientPush(env.DB, id, body.endpoint, body.p256dh, body.auth, nowIso());
+      if (!saved) {
+        return json(request, { error: "Not found" }, 404);
+      }
+      return noContent(request);
+    }
+
+    if (method === "GET" && path === "/api/sync") {
+      const since = url.searchParams.get("since") ?? "1970-01-01T00:00:00.000Z";
+      if (Number.isNaN(Date.parse(since))) {
+        return json(request, { error: "Invalid since timestamp" }, 400);
+      }
+      const data = await syncSince(env.DB, since);
+      return json(request, {
+        serverTime: nowIso(),
+        conversations: data.conversations.map(toConversation),
+        messages: data.messages.map(toMessage),
+        calls: data.calls.map(toCall),
+        voicemails: data.voicemails.map((row) => ({
+          ...toVoicemail(row),
+          fromE164: row.from_e164,
+        })),
+      });
+    }
+
+    if (method === "GET" && path === "/api/conversations") {
+      const conversations = await listConversations(env.DB);
+      return json(request, { conversations: conversations.map(toConversation) });
+    }
+
+    const conversationMessages = path.match(/^\/api\/conversations\/([^/]+)\/messages$/);
+    if (method === "GET" && conversationMessages) {
+      const id = decodeURIComponent(conversationMessages[1]);
+      const conversation = await getConversation(env.DB, id);
+      if (!conversation) {
+        return json(request, { error: "Not found" }, 404);
+      }
+      const messages = await listMessages(env.DB, id);
+      return json(request, { messages: messages.map(toMessage) });
+    }
+
+    if (method === "POST" && path === "/api/sms") {
+      const body = await readJson<{ to?: string; body?: string }>(request);
+      const to = body.to?.trim() ?? "";
+      const text = body.body?.trim() ?? "";
+      if (!to || !text) {
+        return json(request, { error: "to and body are required" }, 400);
+      }
+      const sent = await sendSms(env, to, text);
+      const createdAt = nowIso();
+      const conversation = await upsertConversation(env.DB, to, createdAt, text);
+      const message = {
+        id: crypto.randomUUID(),
+        conversation_id: conversation.id,
+        direction: "outbound" as const,
+        from_e164: env.TWILIO_PHONE_NUMBER || "",
+        to_e164: to,
+        body: text,
+        twilio_sid: sent.sid,
+        created_at: createdAt,
+      };
+      await insertMessage(env.DB, message);
+      return json(request, toMessage(message), 201);
+    }
+
+    if (method === "GET" && path === "/api/calls") {
+      const calls = await listCalls(env.DB, 100);
+      return json(request, { calls: calls.map(toCall) });
+    }
+
+    if (method === "GET" && path === "/api/voice/token") {
+      const identity = request.headers.get("X-OpenLine-Client") ?? url.searchParams.get("identity") ?? "";
+      const result = await issueVoiceToken(env, user.email, identity);
+      if (result instanceof Response) {
+        return withCors(request, result);
+      }
+      return json(request, result);
+    }
+
+    if (method === "GET" && path === "/api/voicemails") {
+      const voicemails = await listVoicemails(env.DB);
+      return json(request, {
+        voicemails: voicemails.map((row) => ({
+          ...toVoicemail(row),
+          fromE164: row.from_e164,
+        })),
+      });
+    }
+
+    const audioMatch = path.match(/^\/api\/voicemails\/([^/]+)\/audio$/);
+    if (method === "GET" && audioMatch) {
+      const id = decodeURIComponent(audioMatch[1]);
+      const voicemail = await getVoicemail(env.DB, id);
+      if (!voicemail) {
+        return json(request, { error: "Not found" }, 404);
+      }
+      const object = await env.VOICEMAIL.get(voicemail.r2_key);
+      if (!object) {
+        return json(request, { error: "Audio not found" }, 404);
+      }
+      const headers = new Headers();
+      headers.set("Content-Type", object.httpMetadata?.contentType ?? "audio/mpeg");
+      headers.set("Cache-Control", "private, max-age=3600");
+      if (object.size !== undefined) {
+        headers.set("Content-Length", String(object.size));
+      }
+      return withCors(request, new Response(object.body, { status: 200, headers }));
+    }
+
+    if (method === "GET" && path === "/api/push/vapid") {
+      const publicKey = env.VAPID_PUBLIC_KEY?.trim();
+      if (!publicKey) {
+        return json(request, { error: "VAPID is not configured" }, 503);
+      }
+      return json(request, { publicKey });
+    }
+
+    return json(request, { error: "Not found" }, 404);
+  } catch (error) {
+    if (error instanceof SyntaxError) {
+      return json(request, { error: "Invalid JSON" }, 400);
+    }
+    throw error;
+  }
+}
+
+async function createClientWithRetry(
+  db: D1Database,
+  user: UserRow,
+  label: string,
+): Promise<{ id: string; identity: string; label: string }> {
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    const id = crypto.randomUUID();
+    const identity = makeClientIdentity(user.email);
+    try {
+      await insertClient(db, {
+        id,
+        user_email: user.email,
+        identity,
+        label,
+        last_seen: nowIso(),
+      });
+      return { id, identity, label };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      if (!message.toLowerCase().includes("unique") && !message.toLowerCase().includes("constraint")) {
+        throw error;
+      }
+    }
+  }
+  throw new Error("Unable to allocate a unique client identity");
+}
+
+export default {
+  async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+    const url = new URL(request.url);
+    const path = url.pathname.replace(/\/+$/, "") || "/";
+
+    console.log(
+      JSON.stringify({
+        message: "incoming request",
+        method: request.method,
+        path,
+      }),
+    );
+
+    try {
+      if (request.method === "OPTIONS" && path.startsWith("/api")) {
+        return corsPreflight(request);
+      }
+      if (path.startsWith("/twilio/")) {
+        return handleTwilio(request, env, ctx, path);
+      }
+      if (path.startsWith("/api/")) {
+        return handleApi(request, env, ctx, path);
+      }
+      return json(request, { error: "Not found" }, 404);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      console.error(JSON.stringify({ message: "unhandled error", error: message, path }));
+      return json(request, { error: "Internal server error" }, 500);
+    }
+  },
+} satisfies ExportedHandler<Env>;

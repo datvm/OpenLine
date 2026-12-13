@@ -1,14 +1,23 @@
 // Caution! Be sure you understand the caveats before publishing an application with
 // offline support. See https://aka.ms/blazor-offline-considerations
+//
+// Blazor generates service-worker-assets.js at publish time. Push handling below
+// is extra logic; keep it in this file (not the generated assets manifest).
+// Client-side subscribe lives in wwwroot/js/push.js.
 
 self.importScripts('./service-worker-assets.js');
 self.addEventListener('install', event => event.waitUntil(onInstall(event)));
 self.addEventListener('activate', event => event.waitUntil(onActivate(event)));
 self.addEventListener('fetch', event => event.respondWith(onFetch(event)));
+self.addEventListener('push', event => event.waitUntil(showPushNotification(event)));
+self.addEventListener('notificationclick', event => {
+  event.notification.close();
+  event.waitUntil(openApp(event.notification.data));
+});
 
 const cacheNamePrefix = 'offline-cache-';
 const cacheName = `${cacheNamePrefix}${self.assetsManifest.version}`;
-const offlineAssetsInclude = [ /\.dll$/, /\.pdb$/, /\.wasm/, /\.html/, /\.js$/, /\.json$/, /\.css$/, /\.woff$/, /\.png$/, /\.jpe?g$/, /\.gif$/, /\.ico$/, /\.blat$/, /\.dat$/, /\.webmanifest$/ ];
+const offlineAssetsInclude = [ /\.dll$/, /\.pdb$/, /\.wasm/, /\.html$/, /\.js$/, /\.json$/, /\.css$/, /\.woff$/, /\.png$/, /\.jpe?g$/, /\.gif$/, /\.ico$/, /\.blat$/, /\.dat$/, /\.webmanifest$/ ];
 const offlineAssetsExclude = [ /^service-worker\.js$/ ];
 
 // Replace with your base path if you are hosting on a subfolder. Ensure there is a trailing '/'.
@@ -40,6 +49,12 @@ async function onActivate(event) {
 async function onFetch(event) {
     let cachedResponse = null;
     if (event.request.method === 'GET') {
+        const url = new URL(event.request.url);
+        // Worker routes — never serve the SPA shell or a stale cache for these.
+        if (url.pathname.startsWith('/api/') || url.pathname.startsWith('/twilio/')) {
+            return fetch(event.request);
+        }
+
         // For all navigation requests, try to serve index.html from cache,
         // unless that request is for an offline resource.
         // If you need some URLs to be server-rendered, edit the following check to exclude those URLs
@@ -52,4 +67,39 @@ async function onFetch(event) {
     }
 
     return cachedResponse || fetch(event.request);
+}
+
+async function showPushNotification(event) {
+    let title = 'OpenLine';
+    let options = { body: '', icon: 'icon-192.png', data: { url: '/' } };
+
+    if (event.data) {
+        try {
+            const payload = event.data.json();
+            title = payload.title || title;
+            options = {
+                body: payload.body || payload.message || '',
+                icon: payload.icon || 'icon-192.png',
+                data: { url: payload.url || '/' }
+            };
+        } catch {
+            options.body = event.data.text();
+        }
+    }
+
+    await self.registration.showNotification(title, options);
+}
+
+async function openApp(data) {
+    const url = (data && data.url) || '/';
+    const allClients = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+    for (const client of allClients) {
+        if ('focus' in client) {
+            client.focus();
+            if ('navigate' in client && url !== '/')
+                client.navigate(url);
+            return;
+        }
+    }
+    await self.clients.openWindow(url);
 }

@@ -1,0 +1,184 @@
+@page "/settings"
+@inject AppState State
+@implements IDisposable
+
+<PageTitle>Settings — OpenLine</PageTitle>
+<h1>Settings</h1>
+
+<section class="panel" aria-label="Profile">
+    <h2>Me</h2>
+    <dl class="meta-list">
+        <div>
+            <dt>Email</dt>
+            <dd>@(State.Me?.Email ?? "—")</dd>
+        </div>
+    </dl>
+    <form class="stack" @onsubmit="SaveMeAsync" @onsubmit:preventDefault>
+        <label>
+            Name
+            <input type="text" @bind="_name" />
+        </label>
+        <label class="check">
+            <input type="checkbox" @bind="_notifySms" />
+            Notify for SMS
+        </label>
+        <label class="check">
+            <input type="checkbox" @bind="_notifyCalls" />
+            Notify for calls
+        </label>
+        <label class="check">
+            <input type="checkbox" @bind="_doNotRing" />
+            Do not ring
+        </label>
+        <label>
+            Ring timeout (seconds)
+            <input type="number" min="5" max="120" @bind="_ringTimeoutSec" />
+        </label>
+        <button type="submit" class="btn primary">Save</button>
+        @if (_saved)
+        {
+            <p class="muted">Saved.</p>
+        }
+    </form>
+</section>
+
+<section class="panel" aria-label="This device">
+    <h2>This device</h2>
+    <dl class="meta-list">
+        <div>
+            <dt>Identity</dt>
+            <dd class="mono">@(State.ClientIdentity ?? "Not registered")</dd>
+        </div>
+        <div>
+            <dt>Client id</dt>
+            <dd class="mono">@(State.ClientId ?? "—")</dd>
+        </div>
+    </dl>
+    <p class="muted">This browser keeps a client identity until you revoke the session.</p>
+    @if (State.VoiceNeedsGesture && State.Voice.IsInitialized && !State.Voice.IsRegistered)
+    {
+        <button type="button" class="btn primary" @onclick="EnableCallingAsync">Enable calling</button>
+    }
+    else if (State.Voice.IsRegistered)
+    {
+        <p class="muted">This browser is registered for calls.</p>
+    }
+</section>
+
+<section class="panel" aria-label="Web push">
+    <h2>Web push</h2>
+    @if (State.PushEnabled)
+    {
+        <p>Push is enabled on this device.</p>
+    }
+    else
+    {
+        <p class="muted">Alerts for calls and messages while this tab is in the background.</p>
+        <button type="button" class="btn primary" @onclick="EnablePushAsync">Enable web push</button>
+    }
+</section>
+
+<section class="panel" aria-label="Sessions">
+    <h2>Sessions</h2>
+    @if (!State.Clients.Any())
+    {
+        <p class="empty">No sessions loaded.</p>
+    }
+    else
+    {
+        <ul class="rows">
+            @foreach (var client in State.Clients)
+            {
+                var current = string.Equals(client.Id, State.ClientId, StringComparison.Ordinal)
+                    || string.Equals(client.Identity, State.ClientIdentity, StringComparison.Ordinal);
+                <li class="row">
+                    <div>
+                        <div class="row-title">@(string.IsNullOrWhiteSpace(client.Label) ? client.Identity : client.Label)</div>
+                        <div class="muted">
+                            @(client.UserEmail ?? "")
+                            @if (current)
+                            {
+                                <text> · this device</text>
+                            }
+                            @if (client.RevokedAt is not null)
+                            {
+                                <text> · revoked</text>
+                            }
+                        </div>
+                        <div class="muted">Last seen @Display.When(client.LastSeen)</div>
+                    </div>
+                    <div class="row-meta">
+                        @if (client.RevokedAt is null)
+                        {
+                            <button type="button" class="btn" @onclick="() => RevokeAsync(client.Id)">Revoke</button>
+                        }
+                    </div>
+                </li>
+            }
+        </ul>
+    }
+</section>
+
+@code {
+    private string _name = "";
+    private bool _notifySms;
+    private bool _notifyCalls;
+    private bool _doNotRing;
+    private int _ringTimeoutSec = 20;
+    private bool _saved;
+    private bool _hydrated;
+
+    protected override void OnInitialized()
+    {
+        State.Changed += OnChanged;
+        HydrateFromMe();
+    }
+
+    protected override async Task OnInitializedAsync()
+    {
+        await State.LoadClientsAsync();
+        HydrateFromMe();
+    }
+
+    private void OnChanged()
+    {
+        HydrateFromMe();
+        InvokeAsync(StateHasChanged);
+    }
+
+    private void HydrateFromMe()
+    {
+        if (_hydrated && State.Me is not null)
+            return;
+        if (State.Me is null)
+            return;
+
+        _name = State.Me.Name ?? "";
+        _notifySms = State.Me.NotifySms;
+        _notifyCalls = State.Me.NotifyCalls;
+        _doNotRing = State.Me.DoNotRing;
+        _ringTimeoutSec = State.Me.RingTimeoutSec == 0 ? 20 : State.Me.RingTimeoutSec;
+        _hydrated = true;
+    }
+
+    private async Task SaveMeAsync()
+    {
+        _saved = false;
+        await State.SaveMeAsync(new UpdateMeRequest(
+            Name: _name,
+            NotifySms: _notifySms,
+            NotifyCalls: _notifyCalls,
+            DoNotRing: _doNotRing,
+            RingTimeoutSec: _ringTimeoutSec));
+        if (State.ActionError is null)
+            _saved = true;
+    }
+
+    private Task EnableCallingAsync() => State.EnsureVoiceRegisteredAsync();
+
+    private Task EnablePushAsync() => State.EnablePushAsync();
+
+    private Task RevokeAsync(string id) => State.RevokeClientAsync(id);
+
+    public void Dispose() => State.Changed -= OnChanged;
+}

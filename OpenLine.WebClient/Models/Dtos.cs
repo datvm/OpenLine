@@ -1,0 +1,96 @@
+using System.Text.Json.Serialization;
+
+namespace OpenLine.WebClient.Models;
+
+public sealed record MeDto(
+    string? Email,
+    string? Name,
+    bool NotifySms,
+    bool NotifyCalls,
+    bool DoNotRing,
+    int RingTimeoutSec);
+
+public sealed record UpdateMeRequest(
+    string? Name,
+    bool? NotifySms,
+    bool? NotifyCalls,
+    bool? DoNotRing,
+    int? RingTimeoutSec);
+
+public sealed record RegisterClientRequest(string Label);
+
+public sealed record ClientDto(
+    string Id,
+    string Identity,
+    string? Label,
+    string? UserEmail,
+    DateTimeOffset? LastSeen,
+    DateTimeOffset? RevokedAt);
+
+public sealed record ClientsResponse(IReadOnlyList<ClientDto>? Clients);
+
+public sealed class PushSubscriptionDto
+{
+    public string Endpoint { get; set; } = "";
+    [JsonPropertyName("p256dh")]
+    public string P256dh { get; set; } = "";
+    public string Auth { get; set; } = "";
+}
+
+public sealed record VoiceTokenDto(string Token, string Identity, int TtlSec);
+
+public sealed record VapidDto(string PublicKey);
+
+public sealed record ConversationDto(
+    string Id,
+    string? PeerE164,
+    DateTimeOffset? LastMessageAt,
+    string? LastBody);
+
+public sealed record ConversationsResponse(IReadOnlyList<ConversationDto>? Conversations);
+
+public sealed record MessageDto(
+    string Id,
+    string? ConversationId,
+    string? Direction,
+    string? FromE164,
+    string? ToE164,
+    string? Body,
+    string? TwilioSid,
+    DateTimeOffset CreatedAt);
+
+public sealed record MessagesResponse(IReadOnlyList<MessageDto>? Messages);
+
+public sealed record SendSmsRequest(string To, string Body);
+
+public sealed record CallDto(
+    string Id,
+    string? TwilioCallSid,
+    string? Direction,
+    string? FromE164,
+    string? ToE164,
+    string? Status,
+    string? AnsweredByEmail,
+    string? AnsweredByIdentity,
+    DateTimeOffset? StartedAt,
+    DateTimeOffset? EndedAt,
+    int? DurationSec,
+    DateTimeOffset? UpdatedAt);
+
+public sealed record CallsResponse(IReadOnlyList<CallDto>? Calls);
+
+public sealed record VoicemailDto(
+    string Id,
+    string? CallId,
+    string? FromE164,
+    int? DurationSec,
+    DateTimeOffset CreatedAt);
+
+public sealed record VoicemailsResponse(IReadOnlyList<VoicemailDto>? Voicemails);
+
+public sealed record SyncResponse(
+    DateTimeOffset ServerTime,
+    IReadOnlyList<ConversationDto>? Conversations,
+    IReadOnlyList<MessageDto>? Messages,
+    IReadOnlyList<CallDto>? Calls,
+    IReadOnlyList<VoicemailDto>? Voicemails);

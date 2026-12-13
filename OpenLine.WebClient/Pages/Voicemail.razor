@@ -1,0 +1,58 @@
+@page "/voicemail"
+@inject AppState State
+@inject ApiClient Api
+@implements IDisposable
+
+<PageTitle>Voicemail — OpenLine</PageTitle>
+<h1>Voicemail</h1>
+
+@if (!State.Voicemails.Any())
+{
+    <p class="empty">No voicemail.</p>
+}
+else
+{
+    <ul class="rows">
+        @foreach (var item in State.Voicemails)
+        {
+            <li class="row voicemail-row">
+                <div>
+                    <div class="row-title">@Display.Phone(From(item))</div>
+                    <div class="muted">
+                        @Display.When(item.CreatedAt)
+                        @if (item.DurationSec is > 0)
+                        {
+                            <text> · @Display.Duration(item.DurationSec)</text>
+                        }
+                    </div>
+                    <audio class="vm-audio" controls preload="none" crossorigin="use-credentials" src="@Api.VoicemailAudioUrl(item.Id)">
+                        Your browser cannot play this recording.
+                    </audio>
+                </div>
+            </li>
+        }
+    </ul>
+}
+
+@code {
+    protected override void OnInitialized() => State.Changed += OnChanged;
+
+    protected override async Task OnInitializedAsync() => await State.RefreshVoicemailsAsync();
+
+    private void OnChanged() => InvokeAsync(StateHasChanged);
+
+    private string? From(VoicemailDto item)
+    {
+        if (!string.IsNullOrEmpty(item.FromE164))
+            return item.FromE164;
+        if (string.IsNullOrEmpty(item.CallId))
+            return null;
+
+        var call = State.Calls.FirstOrDefault(c => c.Id == item.CallId);
+        if (call is null)
+            return null;
+        return Display.DirectionIsInbound(call.Direction) ? call.FromE164 : call.ToE164;
+    }
+
+    public void Dispose() => State.Changed -= OnChanged;
+}

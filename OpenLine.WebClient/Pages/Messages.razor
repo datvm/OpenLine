@@ -1,0 +1,89 @@
+@page "/messages"
+@inject AppState State
+@inject NavigationManager Nav
+@implements IDisposable
+
+<PageTitle>Messages — OpenLine</PageTitle>
+<h1>Messages</h1>
+
+<section class="panel" aria-label="New message">
+    <h2>New message</h2>
+    <form class="stack" @onsubmit="SendNewAsync" @onsubmit:preventDefault>
+        <label>
+            To
+            <input type="tel" inputmode="tel" autocomplete="tel" placeholder="+15551234567" @bind="_to" />
+        </label>
+        <label>
+            Message
+            <textarea rows="2" @bind="_body"></textarea>
+        </label>
+        @if (!string.IsNullOrEmpty(_error))
+        {
+            <p class="field-error">@_error</p>
+        }
+        <button type="submit" class="btn primary" disabled="@string.IsNullOrWhiteSpace(_body)">Send</button>
+    </form>
+</section>
+
+<section class="panel" aria-label="Conversations">
+    <h2>Inbox</h2>
+    @if (!State.Conversations.Any())
+    {
+        <p class="empty">No conversations.</p>
+    }
+    else
+    {
+        <ul class="rows">
+            @foreach (var conversation in State.Conversations)
+            {
+                <li>
+                    <a class="row link-row" href="@($"/messages/{conversation.Id}")">
+                        <div>
+                            <div class="row-title">@Display.Phone(conversation.PeerE164)</div>
+                            <div class="muted clamp">@(conversation.LastBody ?? "")</div>
+                        </div>
+                        <div class="row-meta">@Display.When(conversation.LastMessageAt)</div>
+                    </a>
+                </li>
+            }
+        </ul>
+    }
+</section>
+
+@code {
+    private string _to = "";
+    private string _body = "";
+    private string? _error;
+
+    protected override void OnInitialized() => State.Changed += OnChanged;
+
+    private void OnChanged() => InvokeAsync(StateHasChanged);
+
+    private async Task SendNewAsync()
+    {
+        _error = null;
+        if (!Display.TryNormalizeE164(_to, out var e164))
+        {
+            _error = "Enter a number in E.164, for example +15551234567.";
+            return;
+        }
+
+        var body = _body.Trim();
+        if (body.Length == 0)
+            return;
+
+        var message = await State.SendSmsAsync(e164, body);
+        if (message is null)
+        {
+            _error = State.ActionError ?? "Could not send.";
+            return;
+        }
+
+        _body = "";
+        _to = e164;
+        if (!string.IsNullOrEmpty(message.ConversationId))
+            Nav.NavigateTo($"/messages/{message.ConversationId}");
+    }
+
+    public void Dispose() => State.Changed -= OnChanged;
+}

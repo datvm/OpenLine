@@ -1,0 +1,94 @@
+@inject AppState State
+@implements IDisposable
+
+@if (State.ApiUnreachable)
+{
+    <div class="banner banner-warn" role="status">API unreachable</div>
+}
+
+@if (!string.IsNullOrEmpty(State.Voice.LastError))
+{
+    <div class="banner banner-warn" role="status">@State.Voice.LastError</div>
+}
+else if (!string.IsNullOrEmpty(State.ActionError))
+{
+    <div class="banner banner-warn" role="status">@State.ActionError</div>
+}
+
+@if (State.Voice.IsIncoming)
+{
+    <div class="banner banner-incoming" role="alert">
+        <div>
+            <div class="banner-kicker">Incoming call</div>
+            <div class="banner-title">@Display.Phone(State.Voice.IncomingFrom)</div>
+        </div>
+        <div class="banner-actions">
+            <button type="button" class="btn primary" @onclick="AnswerAsync">Answer</button>
+            <button type="button" class="btn" @onclick="DeclineAsync">Decline</button>
+        </div>
+    </div>
+}
+else if (State.Voice.IsConnected || State.Voice.IsCalling)
+{
+    <div class="banner banner-incall" role="status">
+        <div>
+            <div class="banner-kicker">@(State.Voice.IsCalling ? "Calling" : "On a call")</div>
+            <div class="banner-title">
+                @Display.Phone(State.Voice.Peer)
+                @if (State.Voice.IsConnected && State.Voice.ConnectedAt is { } start)
+                {
+                    <span class="timer">@Display.Elapsed(start)</span>
+                }
+            </div>
+        </div>
+        <div class="banner-actions">
+            @if (State.Voice.IsConnected)
+            {
+                <button type="button" class="btn" @onclick="ToggleMuteAsync">
+                    @(State.Voice.IsMuted ? "Unmute" : "Mute")
+                </button>
+            }
+            <button type="button" class="btn danger" @onclick="HangupAsync">Hang up</button>
+        </div>
+    </div>
+}
+else if (State.RemoteActiveCall is { } remote)
+{
+    <div class="banner" role="status">
+        <div>
+            <div class="banner-kicker">Answered on another device</div>
+            <div class="banner-title">@Display.CallPeer(remote)</div>
+            <div class="muted">
+                Answered by @(remote.AnsweredByEmail ?? remote.AnsweredByIdentity ?? "another client")
+            </div>
+        </div>
+    </div>
+}
+
+@if (State.Voice.IsInitialized && State.VoiceNeedsGesture && !State.Voice.IsRegistered)
+{
+    <div class="banner">
+        <div>Tap to enable calling on this device.</div>
+        <div class="banner-actions">
+            <button type="button" class="btn primary" @onclick="EnableCallingAsync">Enable calling</button>
+        </div>
+    </div>
+}
+
+@code {
+    protected override void OnInitialized() => State.Changed += OnChanged;
+
+    private void OnChanged() => InvokeAsync(StateHasChanged);
+
+    private Task AnswerAsync() => State.AcceptIncomingAsync();
+
+    private Task DeclineAsync() => State.DeclineIncomingAsync();
+
+    private Task HangupAsync() => State.HangupAsync();
+
+    private Task ToggleMuteAsync() => State.SetMutedAsync(!State.Voice.IsMuted);
+
+    private Task EnableCallingAsync() => State.EnsureVoiceRegisteredAsync();
+
+    public void Dispose() => State.Changed -= OnChanged;
+}

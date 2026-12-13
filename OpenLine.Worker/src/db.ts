@@ -1,0 +1,616 @@
+export type UserRow = {
+  email: string;
+  name: string | null;
+  agent_prompt: string | null;
+  notify_sms: number;
+  notify_calls: number;
+  do_not_ring: number;
+  ring_timeout_sec: number;
+  created_at: string;
+};
+
+export type ClientRow = {
+  id: string;
+  user_email: string;
+  identity: string;
+  label: string | null;
+  push_endpoint: string | null;
+  push_p256dh: string | null;
+  push_auth: string | null;
+  last_seen: string | null;
+  revoked_at: string | null;
+};
+
+export type ConversationRow = {
+  id: string;
+  peer_e164: string;
+  last_message_at: string | null;
+  last_body: string | null;
+};
+
+export type MessageRow = {
+  id: string;
+  conversation_id: string;
+  direction: "inbound" | "outbound";
+  from_e164: string;
+  to_e164: string;
+  body: string | null;
+  twilio_sid: string | null;
+  created_at: string;
+};
+
+export type CallRow = {
+  id: string;
+  twilio_call_sid: string;
+  direction: "inbound" | "outbound";
+  from_e164: string | null;
+  to_e164: string | null;
+  status: "ringing" | "in-progress" | "completed" | "canceled" | "no-answer" | "voicemail";
+  answered_by_email: string | null;
+  answered_by_identity: string | null;
+  started_at: string | null;
+  ended_at: string | null;
+  duration_sec: number | null;
+  updated_at: string;
+};
+
+export type VoicemailRow = {
+  id: string;
+  call_id: string;
+  r2_key: string;
+  duration_sec: number | null;
+  created_at: string;
+};
+
+export type MeJson = {
+  email: string;
+  name: string | null;
+  notifySms: boolean;
+  notifyCalls: boolean;
+  doNotRing: boolean;
+  ringTimeoutSec: number;
+};
+
+export type ClientJson = {
+  id: string;
+  identity: string;
+  label: string | null;
+  userEmail: string;
+  lastSeen: string | null;
+  revokedAt: string | null;
+};
+
+export type ConversationJson = {
+  id: string;
+  peerE164: string;
+  lastMessageAt: string | null;
+  lastBody: string | null;
+};
+
+export type MessageJson = {
+  id: string;
+  conversationId: string;
+  direction: "inbound" | "outbound";
+  fromE164: string;
+  toE164: string;
+  body: string | null;
+  twilioSid: string | null;
+  createdAt: string;
+};
+
+export type CallJson = {
+  id: string;
+  twilioCallSid: string;
+  direction: "inbound" | "outbound";
+  fromE164: string | null;
+  toE164: string | null;
+  status: CallRow["status"];
+  answeredByEmail: string | null;
+  answeredByIdentity: string | null;
+  startedAt: string | null;
+  endedAt: string | null;
+  durationSec: number | null;
+  updatedAt: string;
+};
+
+export type VoicemailJson = {
+  id: string;
+  callId: string;
+  durationSec: number | null;
+  createdAt: string;
+};
+
+export type VoicemailListJson = VoicemailJson & {
+  fromE164: string | null;
+};
+
+export function nowIso(): string {
+  return new Date().toISOString();
+}
+
+export function toMe(row: UserRow): MeJson {
+  return {
+    email: row.email,
+    name: row.name,
+    notifySms: row.notify_sms !== 0,
+    notifyCalls: row.notify_calls !== 0,
+    doNotRing: row.do_not_ring !== 0,
+    ringTimeoutSec: row.ring_timeout_sec,
+  };
+}
+
+export function toClient(row: ClientRow): ClientJson {
+  return {
+    id: row.id,
+    identity: row.identity,
+    label: row.label,
+    userEmail: row.user_email,
+    lastSeen: row.last_seen,
+    revokedAt: row.revoked_at,
+  };
+}
+
+export function toConversation(row: ConversationRow): ConversationJson {
+  return {
+    id: row.id,
+    peerE164: row.peer_e164,
+    lastMessageAt: row.last_message_at,
+    lastBody: row.last_body,
+  };
+}
+
+export function toMessage(row: MessageRow): MessageJson {
+  return {
+    id: row.id,
+    conversationId: row.conversation_id,
+    direction: row.direction,
+    fromE164: row.from_e164,
+    toE164: row.to_e164,
+    body: row.body,
+    twilioSid: row.twilio_sid,
+    createdAt: row.created_at,
+  };
+}
+
+export function toCall(row: CallRow): CallJson {
+  return {
+    id: row.id,
+    twilioCallSid: row.twilio_call_sid,
+    direction: row.direction,
+    fromE164: row.from_e164,
+    toE164: row.to_e164,
+    status: row.status,
+    answeredByEmail: row.answered_by_email,
+    answeredByIdentity: row.answered_by_identity,
+    startedAt: row.started_at,
+    endedAt: row.ended_at,
+    durationSec: row.duration_sec,
+    updatedAt: row.updated_at,
+  };
+}
+
+export function toVoicemail(row: Pick<VoicemailRow, "id" | "call_id" | "duration_sec" | "created_at">): VoicemailJson {
+  return {
+    id: row.id,
+    callId: row.call_id,
+    durationSec: row.duration_sec,
+    createdAt: row.created_at,
+  };
+}
+
+export async function upsertUser(
+  db: D1Database,
+  email: string,
+  name?: string | null,
+): Promise<UserRow> {
+  const created = nowIso();
+  await db
+    .prepare(
+      `INSERT INTO users (email, name, created_at)
+       VALUES (?, ?, ?)
+       ON CONFLICT(email) DO UPDATE SET
+         name = CASE
+           WHEN users.name IS NULL OR users.name = '' THEN COALESCE(excluded.name, users.name)
+           ELSE users.name
+         END`,
+    )
+    .bind(email, name ?? null, created)
+    .run();
+  const row = await db.prepare(`SELECT * FROM users WHERE email = ?`).bind(email).first<UserRow>();
+  if (!row) {
+    throw new Error("user upsert failed");
+  }
+  return row;
+}
+
+export async function getUser(db: D1Database, email: string): Promise<UserRow | null> {
+  return db.prepare(`SELECT * FROM users WHERE email = ?`).bind(email).first<UserRow>();
+}
+
+export async function updateUser(
+  db: D1Database,
+  email: string,
+  patch: {
+    name?: string;
+    notifySms?: boolean;
+    notifyCalls?: boolean;
+    doNotRing?: boolean;
+    ringTimeoutSec?: number;
+  },
+): Promise<UserRow> {
+  const current = await getUser(db, email);
+  if (!current) {
+    throw new Error("user not found");
+  }
+  const name = patch.name !== undefined ? patch.name : current.name;
+  const notifySms = patch.notifySms !== undefined ? (patch.notifySms ? 1 : 0) : current.notify_sms;
+  const notifyCalls = patch.notifyCalls !== undefined ? (patch.notifyCalls ? 1 : 0) : current.notify_calls;
+  const doNotRing = patch.doNotRing !== undefined ? (patch.doNotRing ? 1 : 0) : current.do_not_ring;
+  const ringTimeoutSec =
+    patch.ringTimeoutSec !== undefined ? patch.ringTimeoutSec : current.ring_timeout_sec;
+
+  await db
+    .prepare(
+      `UPDATE users
+       SET name = ?, notify_sms = ?, notify_calls = ?, do_not_ring = ?, ring_timeout_sec = ?
+       WHERE email = ?`,
+    )
+    .bind(name, notifySms, notifyCalls, doNotRing, ringTimeoutSec, email)
+    .run();
+
+  if (patch.ringTimeoutSec !== undefined) {
+    await db
+      .prepare(
+        `INSERT INTO settings (key, value) VALUES ('ring_timeout_sec', ?)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+      )
+      .bind(String(patch.ringTimeoutSec))
+      .run();
+  }
+
+  const updated = await getUser(db, email);
+  if (!updated) {
+    throw new Error("user update failed");
+  }
+  return updated;
+}
+
+export async function getSetting(db: D1Database, key: string): Promise<string | null> {
+  const row = await db.prepare(`SELECT value FROM settings WHERE key = ?`).bind(key).first<{ value: string }>();
+  return row?.value ?? null;
+}
+
+export async function getRingTimeoutSec(db: D1Database): Promise<number> {
+  const raw = await getSetting(db, "ring_timeout_sec");
+  const parsed = raw ? Number.parseInt(raw, 10) : Number.NaN;
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : 25;
+}
+
+export async function insertClient(
+  db: D1Database,
+  row: Pick<ClientRow, "id" | "user_email" | "identity" | "label" | "last_seen">,
+): Promise<void> {
+  await db
+    .prepare(
+      `INSERT INTO clients (id, user_email, identity, label, last_seen)
+       VALUES (?, ?, ?, ?, ?)`,
+    )
+    .bind(row.id, row.user_email, row.identity, row.label, row.last_seen)
+    .run();
+}
+
+export async function listClients(db: D1Database): Promise<ClientRow[]> {
+  const result = await db
+    .prepare(`SELECT * FROM clients ORDER BY last_seen IS NULL, last_seen DESC, identity ASC`)
+    .all<ClientRow>();
+  return result.results;
+}
+
+export async function getClientById(db: D1Database, id: string): Promise<ClientRow | null> {
+  return db.prepare(`SELECT * FROM clients WHERE id = ?`).bind(id).first<ClientRow>();
+}
+
+export async function getClientByIdentity(db: D1Database, identity: string): Promise<ClientRow | null> {
+  return db.prepare(`SELECT * FROM clients WHERE identity = ?`).bind(identity).first<ClientRow>();
+}
+
+export async function revokeClient(db: D1Database, id: string, revokedAt: string): Promise<boolean> {
+  const result = await db
+    .prepare(`UPDATE clients SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL`)
+    .bind(revokedAt, id)
+    .run();
+  if ((result.meta.changes ?? 0) > 0) {
+    return true;
+  }
+  const existing = await getClientById(db, id);
+  return existing !== null;
+}
+
+export async function saveClientPush(
+  db: D1Database,
+  id: string,
+  endpoint: string,
+  p256dh: string,
+  auth: string,
+  lastSeen: string,
+): Promise<boolean> {
+  const result = await db
+    .prepare(
+      `UPDATE clients
+       SET push_endpoint = ?, push_p256dh = ?, push_auth = ?, last_seen = ?
+       WHERE id = ? AND revoked_at IS NULL`,
+    )
+    .bind(endpoint, p256dh, auth, lastSeen, id)
+    .run();
+  return (result.meta.changes ?? 0) > 0;
+}
+
+export async function touchClient(db: D1Database, identity: string, lastSeen: string): Promise<void> {
+  await db
+    .prepare(`UPDATE clients SET last_seen = ? WHERE identity = ? AND revoked_at IS NULL`)
+    .bind(lastSeen, identity)
+    .run();
+}
+
+export async function listRingableIdentities(db: D1Database): Promise<string[]> {
+  const result = await db
+    .prepare(
+      `SELECT c.identity AS identity
+       FROM clients c
+       JOIN users u ON u.email = c.user_email
+       WHERE c.revoked_at IS NULL
+         AND u.do_not_ring = 0
+       ORDER BY c.last_seen IS NULL, c.last_seen DESC
+       LIMIT 10`,
+    )
+    .all<{ identity: string }>();
+  return result.results.map((row) => row.identity);
+}
+
+export async function listPushClients(db: D1Database): Promise<ClientRow[]> {
+  const result = await db
+    .prepare(
+      `SELECT * FROM clients
+       WHERE revoked_at IS NULL
+         AND push_endpoint IS NOT NULL
+         AND push_p256dh IS NOT NULL
+         AND push_auth IS NOT NULL`,
+    )
+    .all<ClientRow>();
+  return result.results;
+}
+
+export async function upsertConversation(
+  db: D1Database,
+  peerE164: string,
+  lastMessageAt: string,
+  lastBody: string,
+): Promise<ConversationRow> {
+  const id = crypto.randomUUID();
+  const row = await db
+    .prepare(
+      `INSERT INTO conversations (id, peer_e164, last_message_at, last_body)
+       VALUES (?, ?, ?, ?)
+       ON CONFLICT(peer_e164) DO UPDATE SET
+         last_message_at = excluded.last_message_at,
+         last_body = excluded.last_body
+       RETURNING *`,
+    )
+    .bind(id, peerE164, lastMessageAt, lastBody)
+    .first<ConversationRow>();
+  if (!row) {
+    throw new Error("conversation upsert failed");
+  }
+  return row;
+}
+
+export async function insertMessage(
+  db: D1Database,
+  row: Omit<MessageRow, "body"> & { body: string | null },
+): Promise<void> {
+  await db
+    .prepare(
+      `INSERT INTO messages (id, conversation_id, direction, from_e164, to_e164, body, twilio_sid, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    )
+    .bind(
+      row.id,
+      row.conversation_id,
+      row.direction,
+      row.from_e164,
+      row.to_e164,
+      row.body,
+      row.twilio_sid,
+      row.created_at,
+    )
+    .run();
+}
+
+export async function listConversations(db: D1Database): Promise<ConversationRow[]> {
+  const result = await db
+    .prepare(
+      `SELECT * FROM conversations
+       ORDER BY last_message_at IS NULL, last_message_at DESC`,
+    )
+    .all<ConversationRow>();
+  return result.results;
+}
+
+export async function getConversation(db: D1Database, id: string): Promise<ConversationRow | null> {
+  return db.prepare(`SELECT * FROM conversations WHERE id = ?`).bind(id).first<ConversationRow>();
+}
+
+export async function listMessages(db: D1Database, conversationId: string): Promise<MessageRow[]> {
+  const result = await db
+    .prepare(
+      `SELECT * FROM messages
+       WHERE conversation_id = ?
+       ORDER BY created_at ASC`,
+    )
+    .bind(conversationId)
+    .all<MessageRow>();
+  return result.results;
+}
+
+export async function insertCall(
+  db: D1Database,
+  row: CallRow,
+): Promise<boolean> {
+  const result = await db
+    .prepare(
+      `INSERT INTO calls (
+         id, twilio_call_sid, direction, from_e164, to_e164, status,
+         answered_by_email, answered_by_identity, started_at, ended_at, duration_sec, updated_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(twilio_call_sid) DO NOTHING`,
+    )
+    .bind(
+      row.id,
+      row.twilio_call_sid,
+      row.direction,
+      row.from_e164,
+      row.to_e164,
+      row.status,
+      row.answered_by_email,
+      row.answered_by_identity,
+      row.started_at,
+      row.ended_at,
+      row.duration_sec,
+      row.updated_at,
+    )
+    .run();
+  return (result.meta.changes ?? 0) > 0;
+}
+
+export async function getCallByTwilioSid(db: D1Database, twilioCallSid: string): Promise<CallRow | null> {
+  return db
+    .prepare(`SELECT * FROM calls WHERE twilio_call_sid = ?`)
+    .bind(twilioCallSid)
+    .first<CallRow>();
+}
+
+export async function claimRingingCall(
+  db: D1Database,
+  twilioCallSid: string,
+  answeredByEmail: string | null,
+  answeredByIdentity: string | null,
+  updatedAt: string,
+): Promise<boolean> {
+  const result = await db
+    .prepare(
+      `UPDATE calls
+       SET status = 'in-progress', answered_by_email = ?, answered_by_identity = ?, updated_at = ?
+       WHERE twilio_call_sid = ? AND status = 'ringing'`,
+    )
+    .bind(answeredByEmail, answeredByIdentity, updatedAt, twilioCallSid)
+    .run();
+  return (result.meta.changes ?? 0) > 0;
+}
+
+export async function endActiveCall(
+  db: D1Database,
+  twilioCallSid: string,
+  status: CallRow["status"],
+  endedAt: string,
+  updatedAt: string,
+  durationSec?: number | null,
+): Promise<boolean> {
+  const result = await db
+    .prepare(
+      `UPDATE calls
+       SET status = ?, ended_at = ?, duration_sec = COALESCE(?, duration_sec), updated_at = ?
+       WHERE twilio_call_sid = ? AND status IN ('ringing', 'in-progress')`,
+    )
+    .bind(status, endedAt, durationSec ?? null, updatedAt, twilioCallSid)
+    .run();
+  return (result.meta.changes ?? 0) > 0;
+}
+
+export async function markCallVoicemail(db: D1Database, twilioCallSid: string, updatedAt: string): Promise<void> {
+  await db
+    .prepare(`UPDATE calls SET status = 'voicemail', updated_at = ? WHERE twilio_call_sid = ?`)
+    .bind(updatedAt, twilioCallSid)
+    .run();
+}
+
+export async function listCalls(db: D1Database, limit = 100): Promise<CallRow[]> {
+  const result = await db
+    .prepare(
+      `SELECT * FROM calls
+       ORDER BY COALESCE(started_at, updated_at) DESC
+       LIMIT ?`,
+    )
+    .bind(limit)
+    .all<CallRow>();
+  return result.results;
+}
+
+export async function insertVoicemail(
+  db: D1Database,
+  row: VoicemailRow,
+): Promise<void> {
+  await db
+    .prepare(
+      `INSERT INTO voicemails (id, call_id, r2_key, duration_sec, created_at)
+       VALUES (?, ?, ?, ?, ?)`,
+    )
+    .bind(row.id, row.call_id, row.r2_key, row.duration_sec, row.created_at)
+    .run();
+}
+
+export async function getVoicemail(db: D1Database, id: string): Promise<VoicemailRow | null> {
+  return db.prepare(`SELECT * FROM voicemails WHERE id = ?`).bind(id).first<VoicemailRow>();
+}
+
+export async function listVoicemails(db: D1Database): Promise<Array<VoicemailRow & { from_e164: string | null }>> {
+  const result = await db
+    .prepare(
+      `SELECT v.*, c.from_e164 AS from_e164
+       FROM voicemails v
+       LEFT JOIN calls c ON c.id = v.call_id
+       ORDER BY v.created_at DESC`,
+    )
+    .all<VoicemailRow & { from_e164: string | null }>();
+  return result.results;
+}
+
+export async function syncSince(
+  db: D1Database,
+  since: string,
+): Promise<{
+  conversations: ConversationRow[];
+  messages: MessageRow[];
+  calls: CallRow[];
+  voicemails: Array<VoicemailRow & { from_e164: string | null }>;
+}> {
+  const [conversations, messages, calls, voicemails] = await Promise.all([
+    db
+      .prepare(`SELECT * FROM conversations WHERE last_message_at > ? ORDER BY last_message_at ASC`)
+      .bind(since)
+      .all<ConversationRow>(),
+    db
+      .prepare(`SELECT * FROM messages WHERE created_at > ? ORDER BY created_at ASC`)
+      .bind(since)
+      .all<MessageRow>(),
+    db
+      .prepare(`SELECT * FROM calls WHERE updated_at > ? ORDER BY updated_at ASC`)
+      .bind(since)
+      .all<CallRow>(),
+    db
+      .prepare(
+        `SELECT v.*, c.from_e164 AS from_e164
+         FROM voicemails v
+         LEFT JOIN calls c ON c.id = v.call_id
+         WHERE v.created_at > ?
+         ORDER BY v.created_at ASC`,
+      )
+      .bind(since)
+      .all<VoicemailRow & { from_e164: string | null }>(),
+  ]);
+  return {
+    conversations: conversations.results,
+    messages: messages.results,
+    calls: calls.results,
+    voicemails: voicemails.results,
+  };
+}

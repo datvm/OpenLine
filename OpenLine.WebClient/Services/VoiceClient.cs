@@ -1,0 +1,178 @@
+using Microsoft.JSInterop;
+
+namespace OpenLine.WebClient.Services;
+
+/// <summary>
+/// Thin IJSRuntime wrapper. Twilio.Device, mic, speaker, and WebRTC stay in JS.
+/// </summary>
+public sealed class VoiceClient : IAsyncDisposable
+{
+    private readonly IJSRuntime _js;
+    private DotNetObjectReference<VoiceClient>? _self;
+    private bool _initialized;
+
+    public VoiceClient(IJSRuntime js) => _js = js;
+
+    public bool IsInitialized => _initialized;
+    public bool IsRegistered { get; private set; }
+    public bool IsIncoming { get; private set; }
+    public bool IsConnected { get; private set; }
+    public bool IsCalling { get; private set; }
+    public bool IsMuted { get; private set; }
+    public string? IncomingFrom { get; private set; }
+    public string? Peer { get; private set; }
+    public string? LastError { get; private set; }
+    public DateTimeOffset? ConnectedAt { get; private set; }
+
+    public event Action? Changed;
+
+    public async Task InitAsync(string token, string identity)
+    {
+        _self ??= DotNetObjectReference.Create(this);
+        LastError = null;
+        await _js.InvokeVoidAsync("openLineVoice.init", token, identity, _self);
+        _initialized = true;
+        Notify();
+    }
+
+    public async Task RegisterAsync()
+    {
+        if (!_initialized)
+            throw new InvalidOperationException("Voice is not initialized.");
+
+        await _js.InvokeVoidAsync("openLineVoice.register");
+        IsRegistered = true;
+        LastError = null;
+        Notify();
+    }
+
+    public Task AcceptAsync() => _js.InvokeVoidAsync("openLineVoice.accept").AsTask();
+
+    public async Task RejectAsync()
+    {
+        await _js.InvokeVoidAsync("openLineVoice.reject");
+        ClearIncoming();
+        Notify();
+    }
+
+    public async Task HangupAsync()
+    {
+        await _js.InvokeVoidAsync("openLineVoice.hangup");
+        ResetCall();
+        Notify();
+    }
+
+    public async Task MuteAsync(bool muted)
+    {
+        await _js.InvokeVoidAsync("openLineVoice.mute", muted);
+        IsMuted = muted;
+        Notify();
+    }
+
+    public async Task ConnectAsync(string e164)
+    {
+        if (!_initialized)
+            throw new InvalidOperationException("Voice is not initialized.");
+
+        Peer = e164;
+        IsCalling = true;
+        IsIncoming = false;
+        LastError = null;
+        Notify();
+        await _js.InvokeVoidAsync("openLineVoice.connect", e164);
+    }
+
+    public async Task DestroyAsync()
+    {
+        try
+        {
+            await _js.InvokeVoidAsync("openLineVoice.destroy");
+        }
+        catch
+        {
+            // JS may already be gone on shutdown.
+        }
+
+        _initialized = false;
+        IsRegistered = false;
+        ResetCall();
+        Notify();
+    }
+
+    [JSInvokable]
+    public Task OnIncoming(string from)
+    {
+        IncomingFrom = from;
+        Peer = from;
+        IsIncoming = true;
+        IsCalling = false;
+        IsConnected = false;
+        LastError = null;
+        Notify();
+        return Task.CompletedTask;
+    }
+
+    [JSInvokable]
+    public Task OnCancel()
+    {
+        ClearIncoming();
+        if (!IsConnected)
+            ResetCall();
+        Notify();
+        return Task.CompletedTask;
+    }
+
+    [JSInvokable]
+    public Task OnConnect()
+    {
+        IsIncoming = false;
+        IsCalling = false;
+        IsConnected = true;
+        ConnectedAt ??= DateTimeOffset.Now;
+        LastError = null;
+        Notify();
+        return Task.CompletedTask;
+    }
+
+    [JSInvokable]
+    public Task OnDisconnect()
+    {
+        ResetCall();
+        Notify();
+        return Task.CompletedTask;
+    }
+
+    [JSInvokable]
+    public Task OnError(string message)
+    {
+        LastError = string.IsNullOrWhiteSpace(message) ? "Voice error" : message;
+        Notify();
+        return Task.CompletedTask;
+    }
+
+    private void ClearIncoming()
+    {
+        IsIncoming = false;
+        IncomingFrom = null;
+    }
+
+    private void ResetCall()
+    {
+        IsIncoming = false;
+        IsConnected = false;
+        IsCalling = false;
+        IsMuted = false;
+        IncomingFrom = null;
+        Peer = null;
+        ConnectedAt = null;
+    }
+
+    private void Notify() => Changed?.Invoke();
+
+    public async ValueTask DisposeAsync()
+    {
+        await DestroyAsync();
+        _self?.Dispose();
+        _self = null;
+    }
+}

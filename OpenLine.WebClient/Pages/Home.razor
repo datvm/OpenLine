@@ -1,7 +1,107 @@
 ﻿@page "/"
+@page "/calls"
+@inject AppState State
+@implements IDisposable
 
-<PageTitle>Home</PageTitle>
+<PageTitle>Calls — OpenLine</PageTitle>
+<h1>Calls</h1>
 
-<h1>Hello, world!</h1>
+<section class="panel" aria-label="Dialer">
+    <h2>Dial</h2>
+    <form class="dialer" @onsubmit="CallAsync" @onsubmit:preventDefault>
+        <div class="dial-row">
+            <input class="dial-display"
+                   type="tel"
+                   inputmode="tel"
+                   autocomplete="tel"
+                   placeholder="+1…"
+                   aria-label="Number"
+                   @bind="_number"
+                   @bind:event="oninput" />
+            <button type="button" class="btn" @onclick="Backspace" aria-label="Backspace">Del</button>
+        </div>
+        <div class="keypad" role="group" aria-label="Keypad">
+            @foreach (var key in Keys)
+            {
+                <button type="button" class="key" @onclick="() => Press(key)">@key</button>
+            }
+        </div>
+        @if (!string.IsNullOrEmpty(_dialError))
+        {
+            <p class="field-error">@_dialError</p>
+        }
+        <button type="submit" class="btn primary wide" disabled="@(!CanDial)">Call</button>
+    </form>
+</section>
 
-Welcome to your new app.
+<section class="panel" aria-label="Call history">
+    <h2>History</h2>
+    @if (!State.Calls.Any())
+    {
+        <p class="empty">No calls yet.</p>
+    }
+    else
+    {
+        <ul class="rows">
+            @foreach (var call in State.Calls)
+            {
+                <li class="row">
+                    <div>
+                        <div class="row-title">@Display.CallPeer(call)</div>
+                        <div class="muted">
+                            @Display.DirectionLabel(call.Direction)
+                            · @Display.StatusLabel(call.Status)
+                            @if (!string.IsNullOrEmpty(call.AnsweredByEmail))
+                            {
+                                <text> · Answered by @call.AnsweredByEmail</text>
+                            }
+                        </div>
+                    </div>
+                    <div class="row-meta">
+                        <div>@Display.When(call.StartedAt ?? call.UpdatedAt)</div>
+                        @if (call.DurationSec is > 0)
+                        {
+                            <div class="muted">@Display.Duration(call.DurationSec)</div>
+                        }
+                    </div>
+                </li>
+            }
+        </ul>
+    }
+</section>
+
+@code {
+    private static readonly string[] Keys = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "*", "0", "#"];
+
+    private string _number = "";
+    private string? _dialError;
+
+    private bool CanDial => !string.IsNullOrWhiteSpace(_number) && !State.Voice.IsConnected && !State.Voice.IsCalling;
+
+    protected override void OnInitialized() => State.Changed += OnChanged;
+
+    private void OnChanged() => InvokeAsync(StateHasChanged);
+
+    private void Press(string key) => _number += key;
+
+    private void Backspace()
+    {
+        if (_number.Length > 0)
+            _number = _number[..^1];
+    }
+
+    private async Task CallAsync()
+    {
+        _dialError = null;
+        if (!Display.TryNormalizeE164(_number, out var e164))
+        {
+            _dialError = "Enter a number in E.164, for example +15551234567.";
+            return;
+        }
+
+        _number = e164;
+        await State.ConnectAsync(e164);
+    }
+
+    public void Dispose() => State.Changed -= OnChanged;
+}

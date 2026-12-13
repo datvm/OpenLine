@@ -1,3 +1,40 @@
 ﻿@inherits LayoutComponentBase
+@inject AppState State
+@implements IDisposable
 
-@Body
+<div class="app-shell">
+    <header class="app-header">
+        <div class="brand">OpenLine</div>
+        @if (State.Me?.Name is { Length: > 0 } name)
+        {
+            <div class="header-meta">@name</div>
+        }
+        else if (State.Me?.Email is { Length: > 0 } email)
+        {
+            <div class="header-meta">@email</div>
+        }
+    </header>
+
+    <CallChrome />
+
+    <nav class="app-nav" aria-label="Main">
+        <NavLink href="/" Match="NavLinkMatch.All">Calls</NavLink>
+        <NavLink href="/messages">Messages</NavLink>
+        <NavLink href="/voicemail">Voicemail</NavLink>
+        <NavLink href="/settings">Settings</NavLink>
+    </nav>
+
+    <main class="app-main">
+        @Body
+    </main>
+</div>
+
+@code {
+    protected override void OnInitialized() => State.Changed += OnChanged;
+
+    protected override async Task OnInitializedAsync() => await State.InitializeAsync();
+
+    private void OnChanged() => InvokeAsync(StateHasChanged);
+
+    public void Dispose() => State.Changed -= OnChanged;
+}
