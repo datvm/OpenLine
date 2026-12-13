@@ -101,7 +101,17 @@ function testEnv(db: D1Database, vapid: { publicKey: string; privateKey: string 
     VAPID_PUBLIC_KEY: vapid.publicKey,
     VAPID_PRIVATE_KEY: vapid.privateKey,
     VAPID_SUBJECT: "mailto:openline@example.com",
+    GEMINI_API_KEY: "",
   };
+}
+
+function idleCtx(): ExecutionContext {
+  return {
+    waitUntil(promise: Promise<unknown>) {
+      void promise;
+    },
+    passThroughOnException() {},
+  } as ExecutionContext;
 }
 
 function waitGate(): WaitGate {
@@ -572,7 +582,7 @@ describe("dial-complete and sibling client legs", () => {
     expect(await claimRingingCall(db, sid, "alice@example.com", "alice_phone", "2026-12-13T00:00:03.000Z")).toBe(true);
 
     for (const status of ["canceled", "no-answer", "completed"]) {
-      const response = await handleVoiceStatus(env, {
+      const response = await handleVoiceStatus(env, idleCtx(), {
         ParentCallSid: sid,
         CallSid: `CA_child_${status}`,
         CallStatus: status,
@@ -586,7 +596,7 @@ describe("dial-complete and sibling client legs", () => {
       expect(call?.ended_at).toBeNull();
     }
 
-    const bobAnswers = await handleVoiceStatus(env, {
+    const bobAnswers = await handleVoiceStatus(env, idleCtx(), {
       ParentCallSid: sid,
       CallSid: "CA_child_bob_answer",
       CallStatus: "in-progress",
@@ -595,7 +605,7 @@ describe("dial-complete and sibling client legs", () => {
     expect(bobAnswers.status).toBe(204);
     expect((await getCallByTwilioSid(db, sid))?.answered_by_identity).toBe("alice_phone");
 
-    const aliceEnds = await handleVoiceStatus(env, {
+    const aliceEnds = await handleVoiceStatus(env, idleCtx(), {
       ParentCallSid: sid,
       CallSid: "CA_child_alice",
       CallStatus: "completed",
