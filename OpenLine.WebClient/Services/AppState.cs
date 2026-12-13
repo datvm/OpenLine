@@ -15,6 +15,7 @@ public sealed class AppState : IAsyncDisposable
     private readonly Dictionary<string, CallDto> _calls = new(StringComparer.Ordinal);
     private readonly Dictionary<string, VoicemailDto> _voicemails = new(StringComparer.Ordinal);
     private readonly HashSet<string> _readInFlight = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, DateTimeOffset> _readBackoffUntil = new(StringComparer.Ordinal);
 
     private bool _started;
     private bool _bootstrapped;
@@ -489,6 +490,8 @@ public sealed class AppState : IAsyncDisposable
             return;
         if (_conversations.TryGetValue(conversationId, out var current) && !current.Unread)
             return;
+        if (_readBackoffUntil.TryGetValue(conversationId, out var notBefore) && DateTimeOffset.UtcNow < notBefore)
+            return;
         if (!_readInFlight.Add(conversationId))
             return;
 
@@ -505,9 +508,17 @@ public sealed class AppState : IAsyncDisposable
 
             var updated = await _api.MarkConversationReadAsync(conversationId);
             if (updated is not null)
+            {
+                _readBackoffUntil.Remove(conversationId);
                 MergeConversations([updated]);
-            else if (current is not null)
-                _conversations[conversationId] = current;
+                return;
+            }
+
+            // Leave the optimistic read. Restoring Unread and then Notify() makes
+            // Thread.OnChanged call this again with no delay. A later sync can
+            // mark the thread unread again; the backoff stops that from retrying
+            // on every poll while the read endpoint is failing.
+            _readBackoffUntil[conversationId] = DateTimeOffset.UtcNow.AddSeconds(30);
         }
         finally
         {

@@ -40,6 +40,13 @@ CREATE TABLE voicemail_deletions (
 
 CREATE INDEX idx_messages_updated ON messages (updated_at);
 CREATE INDEX idx_messages_twilio_sid ON messages (twilio_sid);
+
+-- Retried recording callbacks could insert a second row for the same object.
+DELETE FROM voicemails
+WHERE rowid NOT IN (
+  SELECT MIN(rowid) FROM voicemails GROUP BY r2_key
+);
+
 CREATE UNIQUE INDEX idx_voicemails_r2_key ON voicemails (r2_key);
 CREATE INDEX idx_voicemails_updated ON voicemails (updated_at);
 CREATE INDEX idx_voicemail_deletions_at ON voicemail_deletions (deleted_at);
