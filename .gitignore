@@ -429,3 +429,16 @@ FodyWeavers.xsd
 **/.wrangler/
 **/.dev.vars
 !**/.dev.vars.example
+
+# Android
+OpenLine.Android/.gradle/
+OpenLine.Android/**/build/
+OpenLine.Android/local.properties
+OpenLine.Android/**/google-services.json
+OpenLine.Android/**/*.keystore
+OpenLine.Android/**/*.jks
+OpenLine.Android/**/.cxx/
+# Visual Studio's Debug/ rule also matches the Android debug source set.
+!OpenLine.Android/app/src/debug/
+!OpenLine.Android/app/src/debug/**
+

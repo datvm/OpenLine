@@ -18,6 +18,42 @@ function teamIssuer(domain: string): string {
   return trimmed.startsWith("https://") ? trimmed : `https://${trimmed}`;
 }
 
+/**
+ * Access service tokens authenticate with CF-Access-Client-Id/Secret.
+ * The JWT has type "app" and common_name, and usually no email claim.
+ * Name the token with the household member's email so this device is that user.
+ * Any other token name becomes a stable synthetic user that still shares the household line.
+ */
+function stringField(record: Record<string, unknown>, ...keys: string[]): string {
+  for (const key of keys) {
+    const value = record[key];
+    if (typeof value === "string" && value.trim()) {
+      return value.trim();
+    }
+  }
+  return "";
+}
+
+function serviceTokenUser(record: Record<string, unknown> | null | undefined): AccessUser | null {
+  if (!record) {
+    return null;
+  }
+  const type = stringField(record, "type");
+  const serviceTokenId = stringField(record, "service_token_id", "serviceTokenId");
+  if (type !== "app" && !serviceTokenId) {
+    return null;
+  }
+  const common = stringField(record, "common_name", "commonName");
+  if (!common) {
+    return null;
+  }
+  if (common.includes("@") && !/\s/.test(common)) {
+    return { email: common.toLowerCase(), name: null };
+  }
+  const slug = common.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "") || "token";
+  return { email: `${slug}@access-token.openline`, name: common };
+}
+
 async function identityFromAccess(ctx: ExecutionContext): Promise<AccessUser | null> {
   if (!ctx.access) {
     return null;
@@ -25,10 +61,10 @@ async function identityFromAccess(ctx: ExecutionContext): Promise<AccessUser | n
   try {
     const identity = await ctx.access.getIdentity();
     const email = identity?.email?.trim().toLowerCase();
-    if (!email) {
-      return null;
+    if (email) {
+      return { email, name: identity?.name?.trim() || null };
     }
-    return { email, name: identity?.name?.trim() || null };
+    return serviceTokenUser(identity);
   } catch (error) {
     console.error(
       JSON.stringify({
@@ -59,11 +95,11 @@ async function identityFromJwt(request: Request, env: Env): Promise<AccessUser |
       audience: aud,
     });
     const email = typeof payload.email === "string" ? payload.email.trim().toLowerCase() : "";
-    if (!email) {
-      return null;
-    }
     const name = typeof payload.name === "string" ? payload.name.trim() : null;
-    return { email, name };
+    if (email) {
+      return { email, name };
+    }
+    return serviceTokenUser(payload as Record<string, unknown>);
   } catch (error) {
     console.error(
       JSON.stringify({
