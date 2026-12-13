@@ -1,0 +1,417 @@
+package com.openline.phone.sync
+
+import android.content.Context
+import android.media.MediaPlayer
+import android.os.Build
+import android.telecom.DisconnectCause
+import com.openline.phone.data.CallActionResult
+import com.openline.phone.data.ClientDevice
+import com.openline.phone.data.Conversation
+import com.openline.phone.data.HouseholdCall
+import com.openline.phone.data.Me
+import com.openline.phone.data.MeUpdate
+import com.openline.phone.data.OpenLineApi
+import com.openline.phone.data.PhoneFormat
+import com.openline.phone.data.SessionStore
+import com.openline.phone.data.SmsMessage
+import com.openline.phone.data.Voicemail
+import com.openline.phone.telecom.TelecomBridge
+import com.openline.phone.voice.VoiceController
+import com.openline.phone.voice.VoiceUi
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+
+class OpenLineRepository(private val app: Context) {
+    val session = SessionStore(app)
+    private val api = OpenLineApi(app, session)
+    val voice = VoiceController(app, api)
+    val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
+    private val calls = linkedMapOf<String, HouseholdCall>()
+    private val conversations = linkedMapOf<String, Conversation>()
+    private val messages = linkedMapOf<String, SmsMessage>()
+    private val voicemails = linkedMapOf<String, Voicemail>()
+    private val syncGate = Mutex()
+    private var player: MediaPlayer? = null
+    private var lastRingSid: String? = null
+    private var ending = false
+
+    private val _me = MutableStateFlow<Me?>(null)
+    private val _callList = MutableStateFlow<List<HouseholdCall>>(emptyList())
+    private val _conversationList = MutableStateFlow<List<Conversation>>(emptyList())
+    private val _messageList = MutableStateFlow<List<SmsMessage>>(emptyList())
+    private val _voicemailList = MutableStateFlow<List<Voicemail>>(emptyList())
+    private val _devices = MutableStateFlow<List<ClientDevice>>(emptyList())
+    private val _incoming = MutableStateFlow<HouseholdCall?>(null)
+    private val _claimedSid = MutableStateFlow<String?>(null)
+    private val _banner = MutableStateFlow<String?>(null)
+    private val _unreachable = MutableStateFlow(false)
+    private val _busy = MutableStateFlow(false)
+    private val _synced = MutableStateFlow(false)
+    private val _playing = MutableStateFlow<String?>(null)
+
+    val me: StateFlow<Me?> = _me
+    val callList: StateFlow<List<HouseholdCall>> = _callList
+    val conversationList: StateFlow<List<Conversation>> = _conversationList
+    val messageList: StateFlow<List<SmsMessage>> = _messageList
+    val voicemailList: StateFlow<List<Voicemail>> = _voicemailList
+    val devices: StateFlow<List<ClientDevice>> = _devices
+    val incoming: StateFlow<HouseholdCall?> = _incoming
+    val claimedSid: StateFlow<String?> = _claimedSid
+    val voiceUi: StateFlow<VoiceUi> = voice.ui
+    val banner: StateFlow<String?> = _banner
+    val unreachable: StateFlow<Boolean> = _unreachable
+    val busy: StateFlow<Boolean> = _busy
+    val synced: StateFlow<Boolean> = _synced
+    val playingVoicemailId: StateFlow<String?> = _playing
+
+    init {
+        voice.onCallEnded = {
+            if (!ending) {
+                _claimedSid.value = null
+                TelecomBridge.finish(DisconnectCause.REMOTE)
+            }
+            refreshIncoming()
+        }
+        if (session.hasAccess()) {
+            scope.launch {
+                val profile = withContext(Dispatchers.IO) { api.getMe() }
+                if (profile != null) {
+                    _me.value = profile
+                    _unreachable.value = false
+                } else if (api.lastError != null) {
+                    _banner.value = api.lastError
+                    _unreachable.value = api.lastError == "API unreachable"
+                }
+                loadDevices()
+            }
+        }
+    }
+
+    fun answerFromTelecom(sid: String) {
+        scope.launch { answer(sid) }
+    }
+
+    fun declineFromTelecom(sid: String) {
+        scope.launch { decline(sid) }
+    }
+
+    fun clearBanner() {
+        _banner.value = null
+    }
+
+    suspend fun connect(baseUrl: String, accessId: String, accessSecret: String) {
+        session.saveAccess(baseUrl, accessId, accessSecret)
+        _busy.value = true
+        try {
+            val profile = api.getMe()
+            if (profile == null) {
+                _me.value = null
+                _banner.value = api.lastError ?: "Could not reach OpenLine."
+                _unreachable.value = api.lastError == "API unreachable"
+                return
+            }
+            _me.value = profile
+            _unreachable.value = false
+            if (session.clientIdentity.isNullOrBlank()) {
+                val label = "Android · ${Build.MODEL}".take(80)
+                val created = api.registerClient(label)
+                if (created == null || created.identity.isBlank()) {
+                    _banner.value = api.lastError ?: "Could not register this phone."
+                    return
+                }
+                session.clientId = created.id
+                session.clientIdentity = created.identity
+            }
+            session.listeningEnabled = true
+            RingService.start(app)
+            ensureVoice()
+            syncOnce()
+            loadDevices()
+            _banner.value = voice.ui.value.error
+        } finally {
+            _busy.value = false
+        }
+    }
+
+    suspend fun ensureVoice(): Boolean {
+        val ok = voice.ensureRegistered()
+        if (ok) session.clientId?.let { api.voiceActive(it, true) }
+        return ok
+    }
+
+    fun setListening(enabled: Boolean) {
+        session.listeningEnabled = enabled
+        if (enabled && session.hasAccess()) {
+            RingService.start(app)
+            scope.launch { ensureVoice() }
+        } else {
+            RingService.stop(app)
+            scope.launch { session.clientId?.let { api.voiceActive(it, false) } }
+        }
+    }
+
+    suspend fun syncOnce() {
+        if (!session.hasAccess()) return
+        syncGate.withLock { syncOnceLocked() }
+    }
+
+    private suspend fun syncOnceLocked() {
+        val payload = api.sync(session.since)
+        if (payload == null) {
+            _unreachable.value = true
+            return
+        }
+        _unreachable.value = false
+        payload.conversations.orEmpty().forEach { conversations[it.id] = it }
+        payload.messages.orEmpty().forEach { messages[it.id] = it }
+        payload.calls.orEmpty().forEach { if (it.id.isNotBlank()) calls[it.id] = it }
+        payload.voicemails.orEmpty().forEach { voicemails[it.id] = it }
+        publishLists()
+        if (!payload.serverTime.isNullOrBlank()) session.since = payload.serverTime
+        _synced.value = true
+        refreshIncoming()
+    }
+
+    suspend fun answer(sid: String) = withContext(Dispatchers.IO) {
+        if (sid.isBlank()) return@withContext
+        _busy.value = true
+        _banner.value = null
+        try {
+            if (!voice.ensureRegistered()) {
+                _banner.value = voice.ui.value.error ?: "This phone is not registered for calls."
+                return@withContext
+            }
+            voice.armAutoAccept()
+            when (val result = api.answer(sid)) {
+                is CallActionResult.Ok -> {
+                    _claimedSid.value = sid
+                    TelecomBridge.markActive()
+                    IncomingAlerts.stop(app)
+                    syncOnce()
+                }
+                is CallActionResult.Conflict -> {
+                    voice.disarmAndRejectPending()
+                    _banner.value = result.answeredByEmail?.let { "Answered by $it" } ?: result.error
+                    dismissIncoming()
+                    syncOnce()
+                }
+                is CallActionResult.Failed -> {
+                    voice.disarmAndRejectPending()
+                    _banner.value = result.error
+                }
+            }
+        } finally {
+            _busy.value = false
+        }
+    }
+
+    suspend fun decline(sid: String) = withContext(Dispatchers.IO) {
+        if (sid.isBlank()) return@withContext
+        _busy.value = true
+        try {
+            voice.disarmAndRejectPending()
+            when (val result = api.hangup(sid)) {
+                is CallActionResult.Failed -> _banner.value = result.error
+                else -> {
+                    _banner.value = null
+                    dismissIncoming()
+                    syncOnce()
+                }
+            }
+        } finally {
+            _busy.value = false
+        }
+    }
+
+    suspend fun sendToVoicemail(sid: String) = withContext(Dispatchers.IO) {
+        if (sid.isBlank()) return@withContext
+        _busy.value = true
+        try {
+            voice.disarmAndRejectPending()
+            when (val result = api.voicemail(sid)) {
+                is CallActionResult.Failed -> _banner.value = result.error
+                else -> {
+                    _banner.value = "Sending to voicemail…"
+                    dismissIncoming()
+                    syncOnce()
+                }
+            }
+        } finally {
+            _busy.value = false
+        }
+    }
+
+    fun hangup() {
+        if (ending) return
+        ending = true
+        voice.disconnect()
+        _claimedSid.value = null
+        TelecomBridge.finish(DisconnectCause.LOCAL)
+        ending = false
+    }
+
+    fun setMuted(muted: Boolean) = voice.setMuted(muted)
+
+    fun setSpeaker(on: Boolean) = voice.setSpeaker(on)
+
+    suspend fun dial(e164: String) {
+        _busy.value = true
+        _banner.value = null
+        try {
+            if (!ensureVoice()) {
+                _banner.value = voice.ui.value.error ?: "This phone is not registered for calls."
+                return
+            }
+            voice.connect(e164)
+        } finally {
+            _busy.value = false
+        }
+    }
+
+    suspend fun sendSms(to: String, body: String): Boolean = withContext(Dispatchers.IO) {
+        val message = api.sendSms(to, body)
+        if (message == null) {
+            _banner.value = api.lastError ?: "Could not send message."
+            false
+        } else {
+            syncGate.withLock {
+                messages[message.id] = message
+                publishLists()
+            }
+            syncOnce()
+            true
+        }
+    }
+
+    suspend fun loadThread(conversationId: String) = withContext(Dispatchers.IO) {
+        val list = api.messages(conversationId) ?: return@withContext
+        syncGate.withLock {
+            list.forEach { messages[it.id] = it }
+            publishLists()
+        }
+    }
+
+    suspend fun saveMe(update: MeUpdate) = withContext(Dispatchers.IO) {
+        val updated = api.updateMe(update)
+        if (updated == null) {
+            _banner.value = api.lastError ?: "Could not save settings."
+        } else {
+            _me.value = updated
+            _banner.value = "Saved."
+        }
+    }
+
+    suspend fun loadDevices() = withContext(Dispatchers.IO) {
+        val list = api.clients() ?: return@withContext
+        _devices.value = list.sortedByDescending { it.lastSeen.orEmpty() }
+    }
+
+    suspend fun revoke(id: String) = withContext(Dispatchers.IO) {
+        val ok = api.revoke(id)
+        if (!ok) {
+            _banner.value = api.lastError ?: "Could not revoke that session."
+            return@withContext
+        }
+        if (id == session.clientId) {
+            session.clearDevice()
+            voice.unregister()
+            session.listeningEnabled = false
+            RingService.stop(app)
+        }
+        loadDevices()
+    }
+
+    suspend fun toggleVoicemail(id: String) = withContext(Dispatchers.IO) {
+        if (_playing.value == id) {
+            withContext(Dispatchers.Main) { stopPlayer() }
+            return@withContext
+        }
+        val file = api.downloadVoicemail(id)
+        if (file == null) {
+            _banner.value = api.lastError ?: "Could not play voicemail."
+            return@withContext
+        }
+        withContext(Dispatchers.Main) {
+            stopPlayer()
+            val media = MediaPlayer()
+            media.setDataSource(file.absolutePath)
+            media.setOnCompletionListener {
+                if (player == it) {
+                    player = null
+                    _playing.value = null
+                }
+                it.release()
+            }
+            media.prepare()
+            media.start()
+            player = media
+            _playing.value = id
+        }
+    }
+
+    fun messagesFor(conversationId: String): List<SmsMessage> =
+        _messageList.value
+            .filter { it.conversationId == conversationId }
+            .sortedBy { it.createdAt.orEmpty() }
+
+    private fun dismissIncoming() {
+        _claimedSid.value = null
+        _incoming.value = null
+        lastRingSid = null
+        TelecomBridge.finish(DisconnectCause.REJECTED)
+    }
+
+    private fun refreshIncoming() {
+        val identity = session.clientIdentity
+        val ringing = _callList.value.firstOrNull { isRinging(it) }
+        _incoming.value = ringing
+        if (ringing != null) {
+            if (ringing.twilioCallSid != lastRingSid) {
+                lastRingSid = ringing.twilioCallSid
+                TelecomBridge.showIncoming(app, ringing.twilioCallSid, ringing.fromE164)
+            }
+            return
+        }
+        val claimed = _claimedSid.value
+        val live = voice.ui.value
+        if (claimed != null || live.connected || live.calling) return
+        val previous = lastRingSid
+        if (previous != null) {
+            val remote = _callList.value.firstOrNull {
+                it.twilioCallSid == previous &&
+                    it.status == "in-progress" &&
+                    !it.answeredByIdentity.isNullOrBlank() &&
+                    it.answeredByIdentity != identity
+            }
+            if (remote != null) {
+                _banner.value = "Answered by ${remote.answeredByEmail ?: remote.answeredByIdentity}"
+            }
+            lastRingSid = null
+        }
+        TelecomBridge.finish(DisconnectCause.CANCELED)
+    }
+
+    private fun isRinging(call: HouseholdCall): Boolean =
+        PhoneFormat.isInbound(call.direction) && (call.status == "ringing" || call.status == "queued")
+
+    private fun publishLists() {
+        _callList.value = calls.values.sortedByDescending { it.startedAt ?: it.updatedAt ?: "" }
+        _conversationList.value = conversations.values.sortedByDescending { it.lastMessageAt.orEmpty() }
+        _messageList.value = messages.values.sortedBy { it.createdAt.orEmpty() }
+        _voicemailList.value = voicemails.values.sortedByDescending { it.createdAt.orEmpty() }
+    }
+
+    private fun stopPlayer() {
+        player?.release()
+        player = null
+        _playing.value = null
+    }
+}

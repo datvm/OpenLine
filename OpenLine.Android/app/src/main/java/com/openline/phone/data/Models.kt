@@ -1,0 +1,123 @@
+package com.openline.phone.data
+
+data class Me(
+    val email: String? = null,
+    val name: String? = null,
+    val notifySms: Boolean = true,
+    val notifyCalls: Boolean = true,
+    val doNotRing: Boolean = false,
+    val ringTimeoutSec: Int = 20,
+    val holdMusicUrl: String? = null,
+)
+
+data class MeUpdate(
+    val name: String?,
+    val notifySms: Boolean,
+    val notifyCalls: Boolean,
+    val doNotRing: Boolean,
+    val ringTimeoutSec: Int,
+    val holdMusicUrl: String?,
+)
+
+data class RegisteredClient(
+    val id: String = "",
+    val identity: String = "",
+    val label: String? = null,
+)
+
+data class ClientDevice(
+    val id: String = "",
+    val identity: String? = null,
+    val label: String? = null,
+    val userEmail: String? = null,
+    val lastSeen: String? = null,
+    val revokedAt: String? = null,
+)
+
+data class ClientList(val clients: List<ClientDevice>? = null)
+
+data class Conversation(
+    val id: String = "",
+    val peerE164: String? = null,
+    val lastMessageAt: String? = null,
+    val lastBody: String? = null,
+)
+
+data class ConversationList(val conversations: List<Conversation>? = null)
+
+data class SmsMessage(
+    val id: String = "",
+    val conversationId: String? = null,
+    val direction: String? = null,
+    val fromE164: String? = null,
+    val toE164: String? = null,
+    val body: String? = null,
+    val twilioSid: String? = null,
+    val createdAt: String? = null,
+)
+
+data class MessageList(val messages: List<SmsMessage>? = null)
+
+data class HouseholdCall(
+    val id: String = "",
+    val twilioCallSid: String = "",
+    val direction: String? = null,
+    val fromE164: String? = null,
+    val toE164: String? = null,
+    val status: String? = null,
+    val answeredByEmail: String? = null,
+    val answeredByIdentity: String? = null,
+    val startedAt: String? = null,
+    val endedAt: String? = null,
+    val durationSec: Int? = null,
+    val updatedAt: String? = null,
+)
+
+data class CallList(val calls: List<HouseholdCall>? = null)
+
+data class CallEnvelope(val call: HouseholdCall? = null)
+
+data class Voicemail(
+    val id: String = "",
+    val callId: String? = null,
+    val fromE164: String? = null,
+    val durationSec: Int? = null,
+    val createdAt: String? = null,
+)
+
+data class VoicemailList(val voicemails: List<Voicemail>? = null)
+
+data class SyncPayload(
+    val serverTime: String? = null,
+    val conversations: List<Conversation>? = null,
+    val messages: List<SmsMessage>? = null,
+    val calls: List<HouseholdCall>? = null,
+    val voicemails: List<Voicemail>? = null,
+)
+
+data class VoiceToken(
+    val token: String = "",
+    val identity: String = "",
+    val ttlSec: Int = 0,
+)
+
+data class ErrorBody(val error: String? = null)
+
+data class ConflictBody(
+    val error: String? = null,
+    val status: String? = null,
+    val answeredByEmail: String? = null,
+    val answeredByIdentity: String? = null,
+)
+
+sealed class CallActionResult {
+    data class Ok(val call: HouseholdCall?) : CallActionResult()
+    data class Conflict(
+        val error: String,
+        val status: String?,
+        val answeredByEmail: String?,
+        val answeredByIdentity: String?,
+    ) : CallActionResult()
+
+    data class Failed(val error: String) : CallActionResult()
+}
