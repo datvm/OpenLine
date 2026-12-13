@@ -6,7 +6,7 @@ Native household phone for the same Worker API as the web app. Audio uses the Tw
 
 There is no app password. Create a Cloudflare Access service token and allow it on the OpenLine Access application. In the app, set:
 
-- API base URL: `https://openline.lukevo.com` (or your Worker origin)
+- API base URL: `https://your-worker.workers.dev` or `https://your-domain.example`
 - Access client ID and secret
 
 The app sends `CF-Access-Client-Id` and `CF-Access-Client-Secret` on every `/api` request, plus `X-OpenLine-Client` after it registers with `POST /api/clients`.
