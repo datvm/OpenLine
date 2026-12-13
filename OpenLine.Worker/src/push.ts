@@ -1,9 +1,31 @@
-import { listPushClients } from "./db";
+import { listPushClients, type PushClientRow } from "./db";
+
+export type PushKind = "incoming_call" | "sms" | "voicemail";
 
 export type PushPayload = {
-  type: "incoming_call" | "sms" | "voicemail";
+  type: PushKind;
+  title?: string;
+  body?: string;
+  url?: string;
   [key: string]: unknown;
 };
+
+type NotifyPrefs = Pick<PushClientRow, "notify_sms" | "notify_calls" | "do_not_ring">;
+
+/**
+ * Per-user fanout. Do-not-ring mutes this user's devices only:
+ * other household members still receive incoming-call push.
+ * Voicemail stays on notify_calls — the call is already over.
+ */
+export function userReceivesPush(prefs: NotifyPrefs, kind: PushKind): boolean {
+  if (kind === "sms") {
+    return prefs.notify_sms !== 0;
+  }
+  if (kind === "voicemail") {
+    return prefs.notify_calls !== 0;
+  }
+  return prefs.notify_calls !== 0 && prefs.do_not_ring === 0;
+}
 
 type Subscription = {
   endpoint: string;
@@ -146,6 +168,79 @@ async function sendPush(sub: Subscription, payload: string, vapid: Vapid): Promi
   }
 }
 
+function formatPhone(value: unknown): string {
+  if (typeof value !== "string" || value.trim() === "") {
+    return "Unknown";
+  }
+  const digits = value.replace(/\D/g, "");
+  if (digits.length === 11 && digits.startsWith("1")) {
+    return `(${digits.slice(1, 4)}) ${digits.slice(4, 7)}-${digits.slice(7)}`;
+  }
+  if (digits.length === 10) {
+    return `(${digits.slice(0, 3)}) ${digits.slice(3, 6)}-${digits.slice(6)}`;
+  }
+  return value.trim();
+}
+
+function preview(value: unknown, fallback: string): string {
+  if (typeof value !== "string") {
+    return fallback;
+  }
+  const text = value.replace(/\s+/g, " ").trim();
+  if (!text) {
+    return fallback;
+  }
+  return text.length > 180 ? `${text.slice(0, 177)}…` : text;
+}
+
+function messageUrl(conversationId: unknown): string {
+  if (typeof conversationId !== "string" || !/^[0-9a-f-]{36}$/i.test(conversationId)) {
+    return "/messages";
+  }
+  return `/messages/${conversationId}`;
+}
+
+function voicemailBody(payload: PushPayload): string {
+  const who = formatPhone(payload.fromE164);
+  const duration = payload.durationSec;
+  if (typeof duration !== "number" || !Number.isFinite(duration) || duration < 0) {
+    return who;
+  }
+  const total = Math.floor(duration);
+  const mins = Math.floor(total / 60);
+  const secs = total % 60;
+  const clock = mins > 0 ? `${mins}:${secs.toString().padStart(2, "0")}` : `${secs}s`;
+  return `${who} · ${clock}`;
+}
+
+/** Fields the service worker reads: title, body, and a same-origin deep link. */
+export function notificationFields(payload: PushPayload): { title: string; body: string; url: string } {
+  if (payload.type === "sms") {
+    const who = formatPhone(payload.fromE164);
+    return {
+      title: who === "Unknown" ? "New message" : `Text from ${who}`,
+      body: preview(payload.body, "New text message"),
+      url: messageUrl(payload.conversationId),
+    };
+  }
+  if (payload.type === "voicemail") {
+    return {
+      title: "New voicemail",
+      body: voicemailBody(payload),
+      url: "/voicemail",
+    };
+  }
+  return {
+    title: "Incoming call",
+    body: formatPhone(payload.fromE164),
+    url: "/calls",
+  };
+}
+
+export function pushJson(payload: PushPayload): PushPayload {
+  return { ...payload, ...notificationFields(payload) };
+}
+
 function vapidFromEnv(env: Env): Vapid | null {
   const publicKey = env.VAPID_PUBLIC_KEY?.trim();
   const privateKey = env.VAPID_PRIVATE_KEY?.trim();
@@ -165,7 +260,8 @@ export async function notifyAll(env: Env, payload: PushPayload): Promise<void> {
 
   let clients;
   try {
-    clients = await listPushClients(env.DB);
+    const subscribed = await listPushClients(env.DB);
+    clients = subscribed.filter((client) => userReceivesPush(client, payload.type));
   } catch (error) {
     console.error(
       JSON.stringify({
@@ -176,7 +272,7 @@ export async function notifyAll(env: Env, payload: PushPayload): Promise<void> {
     return;
   }
 
-  const body = JSON.stringify(payload);
+  const body = JSON.stringify(pushJson(payload));
   await Promise.all(
     clients.map(async (client) => {
       try {
