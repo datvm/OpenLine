@@ -51,9 +51,17 @@
                         <div class="muted">
                             @Display.DirectionLabel(call.Direction)
                             · @Display.StatusLabel(call.Status)
-                            @if (!string.IsNullOrEmpty(call.AnsweredByEmail))
+                            @if (string.Equals(call.Status, "bot", StringComparison.OrdinalIgnoreCase))
+                            {
+                                <text> · @(call.AnsweredByEmail ?? "household")</text>
+                            }
+                            else if (!string.IsNullOrEmpty(call.AnsweredByEmail))
                             {
                                 <text> · Answered by @call.AnsweredByEmail</text>
+                            }
+                            @if (call.AgentTurnCount > 0 || string.Equals(call.Status, "bot", StringComparison.OrdinalIgnoreCase))
+                            {
+                                <button type="button" class="btn compact" @onclick="() => ToggleTranscriptAsync(call)">Messages</button>
                             }
                         </div>
                     </div>
@@ -65,6 +73,27 @@
                         }
                     </div>
                 </li>
+                @if (_openTranscriptSid == call.TwilioCallSid && _transcript is not null)
+                {
+                    <li class="row">
+                        @if (_transcript.Count == 0)
+                        {
+                            <p class="muted">No assistant messages yet.</p>
+                        }
+                        else
+                        {
+                            <ul class="transcript">
+                                @foreach (var turn in _transcript)
+                                {
+                                    <li>
+                                        <span class="muted">@(string.Equals(turn.Role, "agent", StringComparison.OrdinalIgnoreCase) ? "Assistant" : "Caller"):</span>
+                                        @turn.Text
+                                    </li>
+                                }
+                            </ul>
+                        }
+                    </li>
+                }
             }
         </ul>
     }
@@ -75,6 +104,8 @@
 
     private string _number = "";
     private string? _dialError;
+    private string? _openTranscriptSid;
+    private IReadOnlyList<OpenLine.WebClient.Models.AgentTurnDto>? _transcript;
 
     private bool CanDial => !string.IsNullOrWhiteSpace(_number) && !State.Voice.IsConnected && !State.Voice.IsCalling;
 
@@ -88,6 +119,21 @@
     {
         if (_number.Length > 0)
             _number = _number[..^1];
+    }
+
+    private async Task ToggleTranscriptAsync(OpenLine.WebClient.Models.CallDto call)
+    {
+        if (string.IsNullOrEmpty(call.TwilioCallSid))
+            return;
+        if (_openTranscriptSid == call.TwilioCallSid)
+        {
+            _openTranscriptSid = null;
+            _transcript = null;
+            return;
+        }
+
+        _openTranscriptSid = call.TwilioCallSid;
+        _transcript = await State.LoadTranscriptAsync(call.TwilioCallSid);
     }
 
     private async Task CallAsync()

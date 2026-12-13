@@ -80,6 +80,13 @@ public sealed class AppState : IAsyncDisposable
             && (string.Equals(c.Status, "ringing", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(c.Status, "queued", StringComparison.OrdinalIgnoreCase)));
 
+    public CallDto? BotCall =>
+        Calls.FirstOrDefault(c =>
+            string.Equals(c.Direction, "inbound", StringComparison.OrdinalIgnoreCase)
+            && string.Equals(c.Status, "bot", StringComparison.OrdinalIgnoreCase));
+
+    public IReadOnlyList<AgentTurnDto> BotTranscript { get; private set; } = [];
+
     public bool ShowIncoming
     {
         get
@@ -217,6 +224,130 @@ public sealed class AppState : IAsyncDisposable
             ActionError = ex.Message;
             Notify();
         }
+    }
+
+    public async Task HandToAssistantAsync()
+    {
+        ActionError = null;
+        ActionNotice = null;
+        try
+        {
+            var sid = RingingCall?.TwilioCallSid ?? IncomingParentSid();
+            if (string.IsNullOrEmpty(sid))
+            {
+                ActionError = "Could not start the assistant: missing call id.";
+                Notify();
+                return;
+            }
+
+            var result = await _api.HandCallToBotAsync(sid);
+            ApplyCallAction(result);
+            if (result.Conflict)
+            {
+                await IgnoreIncomingQuietlyAsync();
+                Notify();
+                return;
+            }
+
+            if (!result.Succeeded)
+            {
+                ActionError = result.Error ?? "Could not start the assistant.";
+                Notify();
+                return;
+            }
+
+            ActionNotice = "The assistant is answering.";
+            await IgnoreIncomingQuietlyAsync();
+            await RefreshBotTranscriptAsync();
+            Notify();
+        }
+        catch (Exception ex)
+        {
+            ActionError = ex.Message;
+            Notify();
+        }
+    }
+
+    public async Task TakeOverBotAsync()
+    {
+        ActionError = null;
+        ActionNotice = null;
+        try
+        {
+            var sid = BotCall?.TwilioCallSid;
+            if (string.IsNullOrEmpty(sid))
+            {
+                ActionError = "Could not take over: the assistant is not on a call.";
+                Notify();
+                return;
+            }
+
+            await EnsureVoiceRegisteredAsync();
+            if (!Voice.IsRegistered)
+                return;
+
+            await Voice.ArmAutoAcceptAsync();
+            var result = await _api.AnswerCallAsync(sid);
+            ApplyCallAction(result);
+            if (result.Conflict)
+            {
+                await Voice.DisarmAutoAcceptAsync();
+                Notify();
+                return;
+            }
+
+            if (!result.Succeeded)
+            {
+                await Voice.DisarmAutoAcceptAsync();
+                ActionError = result.Error ?? "Could not take over the call.";
+                Notify();
+                return;
+            }
+        }
+        catch (Exception ex)
+        {
+            ActionError = ex.Message;
+            Notify();
+        }
+    }
+
+    public async Task EndBotCallAsync()
+    {
+        ActionError = null;
+        ActionNotice = null;
+        try
+        {
+            var sid = BotCall?.TwilioCallSid;
+            if (string.IsNullOrEmpty(sid))
+            {
+                ActionError = "Could not end call: the assistant is not on a call.";
+                Notify();
+                return;
+            }
+
+            var result = await _api.HangupCallAsync(sid);
+            ApplyCallAction(result);
+            if (!result.Succeeded && !result.Conflict)
+            {
+                ActionError = result.Error ?? "Could not end call.";
+                Notify();
+                return;
+            }
+
+            BotTranscript = [];
+            Notify();
+        }
+        catch (Exception ex)
+        {
+            ActionError = ex.Message;
+            Notify();
+        }
+    }
+
+    public async Task<IReadOnlyList<AgentTurnDto>> LoadTranscriptAsync(string sid)
+    {
+        var response = await _api.GetAgentTranscriptAsync(sid);
+        return response?.Turns?.ToList() ?? [];
     }
 
     public async Task EndIncomingCallAsync()
@@ -560,6 +691,7 @@ public sealed class AppState : IAsyncDisposable
             if (sync is null)
                 return;
             MergeSync(sync);
+            await RefreshBotTranscriptAsync();
             Notify();
         }
         catch
@@ -841,6 +973,22 @@ public sealed class AppState : IAsyncDisposable
         {
             // ignore
         }
+    }
+
+    private async Task RefreshBotTranscriptAsync()
+    {
+        var sid = BotCall?.TwilioCallSid;
+        if (string.IsNullOrEmpty(sid))
+        {
+            if (BotTranscript.Count > 0)
+                BotTranscript = [];
+            return;
+        }
+
+        var response = await _api.GetAgentTranscriptAsync(sid);
+        if (response?.Turns is null)
+            return;
+        BotTranscript = response.Turns.ToList();
     }
 
     private async Task PutVoiceActiveAsync(bool active)

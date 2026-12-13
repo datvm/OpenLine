@@ -18,6 +18,11 @@
             Name
             <input type="text" @bind="_name" />
         </label>
+        <label>
+            Assistant prompt
+            <textarea rows="6" @bind="_agentPrompt" placeholder="Greeting: Hello, Luke is busy. I'm his assistant.&#10;Take a message. Ask for a name and a number."></textarea>
+        </label>
+        <p class="muted">Used when you hand a call to the assistant. A line starting with Greeting: is spoken first. The rest is instructions: personality, what to collect, and facts it may use.</p>
         <label class="check">
             <input type="checkbox" @bind="_notifySms" />
             Notify for SMS
@@ -144,6 +149,7 @@
     ];
 
     private string _name = "";
+    private string _agentPrompt = "";
     private bool _notifySms;
     private bool _notifyCalls;
     private bool _doNotRing;
@@ -178,6 +184,7 @@
             return;
 
         _name = State.Me.Name ?? "";
+        _agentPrompt = State.Me.AgentPrompt ?? "";
         _notifySms = State.Me.NotifySms;
         _notifyCalls = State.Me.NotifyCalls;
         _doNotRing = State.Me.DoNotRing;
@@ -197,7 +204,8 @@
             NotifyCalls: _notifyCalls,
             DoNotRing: _doNotRing,
             RingTimeoutSec: _ringTimeoutSec,
-            HoldMusicUrl: _holdMusicUrl));
+            HoldMusicUrl: _holdMusicUrl,
+            AgentPrompt: _agentPrompt));
         if (State.ActionError is null)
             _saved = true;
     }

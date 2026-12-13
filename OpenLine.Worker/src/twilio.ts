@@ -1,4 +1,5 @@
 import twilio from "twilio";
+import { completeBotCall } from "./bot-call";
 import {
   claimRingingCall,
   getCallByTwilioSid,
@@ -51,7 +52,7 @@ export function verifyTwilioSignature(
   }
 }
 
-function xmlEscape(value: string): string {
+export function xmlEscape(value: string): string {
   return value
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
@@ -265,6 +266,10 @@ export async function redirectCallToVoicemail(
   return updateTwilioCall(env, callSid, { Twiml: voicemailTwimlXml(origin, prompt) });
 }
 
+export async function replaceCallTwiml(env: Env, callSid: string, twimlXml: string): Promise<boolean> {
+  return updateTwilioCall(env, callSid, { Twiml: twimlXml });
+}
+
 export async function redirectCallToDialClient(
   env: Env,
   callSid: string,
@@ -458,7 +463,11 @@ export async function handleDialComplete(
   return voicemailRecordTwiml(request, env, VOICEMAIL_PROMPT);
 }
 
-export async function handleVoiceStatus(env: Env, params: Record<string, string>): Promise<Response> {
+export async function handleVoiceStatus(
+  env: Env,
+  ctx: ExecutionContext,
+  params: Record<string, string>,
+): Promise<Response> {
   const target = await lookupParentCall(env, params);
   if (!target) {
     return new Response(null, { status: 204 });
@@ -536,6 +545,11 @@ export async function handleVoiceStatus(env: Env, params: Record<string, string>
     return new Response(null, { status: 204 });
   }
 
+  if (mapped === "completed" && call.status === "bot") {
+    ctx.waitUntil(completeBotCall(env, call.twilio_call_sid));
+    return new Response(null, { status: 204 });
+  }
+
   if (mapped === "completed") {
     await transitionCall(env.DB, call.twilio_call_sid, ["in-progress"], "completed", {
       updatedAt: now,
@@ -546,7 +560,7 @@ export async function handleVoiceStatus(env: Env, params: Record<string, string>
   }
 
   if (mapped === "canceled") {
-    await transitionCall(env.DB, call.twilio_call_sid, ["ringing"], "canceled", {
+    await transitionCall(env.DB, call.twilio_call_sid, ["ringing", "bot"], "canceled", {
       updatedAt: now,
       endedAt: now,
     });

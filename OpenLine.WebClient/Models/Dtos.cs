@@ -9,7 +9,8 @@ public sealed record MeDto(
     bool NotifyCalls,
     bool DoNotRing,
     int RingTimeoutSec,
-    string? HoldMusicUrl);
+    string? HoldMusicUrl,
+    string? AgentPrompt);
 
 public sealed record UpdateMeRequest(
     string? Name,
@@ -17,7 +18,8 @@ public sealed record UpdateMeRequest(
     bool? NotifyCalls,
     bool? DoNotRing,
     int? RingTimeoutSec,
-    string? HoldMusicUrl);
+    string? HoldMusicUrl,
+    string? AgentPrompt);
 
 public sealed record RegisterClientRequest(string Label);
 
@@ -77,7 +79,15 @@ public sealed record CallDto(
     DateTimeOffset? StartedAt,
     DateTimeOffset? EndedAt,
     int? DurationSec,
-    DateTimeOffset? UpdatedAt);
+    DateTimeOffset? UpdatedAt,
+    int AgentTurnCount = 0);
+
+public sealed record AgentTurnDto(
+    string? Role,
+    string? Text,
+    DateTimeOffset CreatedAt);
+
+public sealed record AgentTranscriptResponse(IReadOnlyList<AgentTurnDto>? Turns);
 
 public sealed record CallsResponse(IReadOnlyList<CallDto>? Calls);
 

@@ -104,6 +104,15 @@ public sealed class ApiClient
     public Task<CallActionResult> SendCallToVoicemailAsync(string sid, CancellationToken ct = default) =>
         PostCallActionAsync($"api/calls/{Uri.EscapeDataString(sid)}/voicemail", ct);
 
+    public Task<CallActionResult> HandCallToBotAsync(string sid, CancellationToken ct = default) =>
+        PostCallActionAsync($"api/calls/{Uri.EscapeDataString(sid)}/bot", ct);
+
+    public Task<AgentTranscriptResponse?> GetAgentTranscriptAsync(string sid, CancellationToken ct = default) =>
+        SendAsync<AgentTranscriptResponse>(
+            HttpMethod.Get,
+            $"api/calls/{Uri.EscapeDataString(sid)}/transcript",
+            ct: ct);
+
     public Task<VoiceTokenDto?> GetVoiceTokenAsync(string identity, CancellationToken ct = default) =>
         SendAsync<VoiceTokenDto>(
             HttpMethod.Get,
