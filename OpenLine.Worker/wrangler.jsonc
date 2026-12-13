@@ -1,43 +1,67 @@
 {
-  "$schema": "node_modules/wrangler/config-schema.json",
-  "name": "openline",
-  "main": "src/index.ts",
-  "compatibility_date": "2026-12-12",
-  "compatibility_flags": ["nodejs_compat"],
-  "observability": {
-    "enabled": true,
-    "traces": {
-      "enabled": true
-    }
-  },
-  // Replace database_id after: npx wrangler d1 create openline
-  "d1_databases": [
-    {
-      "binding": "DB",
-      "database_name": "openline",
-      "database_id": "00000000-0000-0000-0000-000000000000",
-      "migrations_dir": "migrations"
-    }
-  ],
-  "r2_buckets": [
-    {
-      "binding": "VOICEMAIL",
-      "bucket_name": "openline-voicemail"
-    }
-  ],
-  "vars": {
-    // Set after the Cloudflare Access application exists.
-    "POLICY_AUD": "",
-    "TEAM_DOMAIN": ""
-  },
-  // Simulated Access identity for `wrangler dev`. Remove to test unauthenticated /api/*.
-  "access": {
-    "dev": {
-      "aud": "openline-local",
-      "identity": {
-        "email": "dev@localhost",
-        "name": "Local Dev"
-      }
-    }
-  }
+	"$schema": "node_modules/wrangler/config-schema.json",
+	"name": "openline",
+	"main": "src/index.ts",
+	"workers_dev": true,
+	"preview_urls": true,
+	"compatibility_date": "2026-12-12",
+	"compatibility_flags": [
+		"nodejs_compat"
+	],
+	"observability": {
+		"enabled": true,
+		"traces": {
+			"enabled": true
+		}
+	},
+	"assets": {
+		"directory": "../OpenLine.WebClient/bin/Release/net10.0/publish/wwwroot",
+		"binding": "ASSETS",
+		"not_found_handling": "single-page-application",
+		"html_handling": "auto-trailing-slash",
+		"run_worker_first": [
+			"/api/*",
+			"/twilio/*"
+		]
+	},
+	// Replace database_id after: npx wrangler d1 create openline
+	"d1_databases": [
+		{
+			"binding": "DB",
+			"database_name": "openline",
+			"database_id": "ac34053c-9db7-4ac1-af5b-2aefe0e6737e",
+			"migrations_dir": "migrations"
+		}
+	],
+	"r2_buckets": [
+		{
+			"binding": "VOICEMAIL",
+			"bucket_name": "openline-voicemail"
+		}
+	],
+	"routes": [
+		{
+			"pattern": "openline.lukevo.com/api/*",
+			"zone_name": "lukevo.com"
+		},
+		{
+			"pattern": "openline.lukevo.com/twilio/*",
+			"zone_name": "lukevo.com"
+		}
+	],
+	"vars": {
+		// Set after the Cloudflare Access application exists.
+		"POLICY_AUD": "02ffe05e1ad0911c688f78b2171cd6ab57696871837703a7a80bf9144b6291fd",
+		"TEAM_DOMAIN": "https://lukevo.cloudflareaccess.com"
+	},
+	// Simulated Access identity for `wrangler dev`. Remove to test unauthenticated /api/*.
+	"access": {
+		"dev": {
+			"aud": "openline-local",
+			"identity": {
+				"email": "dev@localhost",
+				"name": "Local Dev"
+			}
+		}
+	}
 }

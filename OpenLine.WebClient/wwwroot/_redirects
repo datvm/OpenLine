@@ -1,4 +1,6 @@
 # Cloudflare Pages SPA fallback for the Blazor WASM client.
+# Worker asset deploys must not upload this file (see wwwroot/.assetsignore).
+# Cloudflare rejects `/* /index.html 200` with default html_handling as an infinite loop.
 # Do not rewrite /api or /twilio — those are Worker routes in production
 # and are matched before Pages when the Worker is routed on this hostname.
 # More-specific prefixes listed first so they never fall through to index.html.

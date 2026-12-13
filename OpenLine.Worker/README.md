@@ -154,22 +154,20 @@ Never: `in-progress` → voicemail / bot / canceled-by-sibling. Outbound Dial-co
 
 Create a **Standard API Key** (not Restricted) for Access Tokens. The TwiML App SID goes in `TWILIO_TWIML_APP_SID`.
 
-## 6. Pages on the same hostname
+## 6. Pages UI on `openline.lukevo.com`
 
-Host the Blazor WebAssembly UI on Cloudflare Pages (or any static host) on the **same hostname** as the Worker so the browser stays same-origin.
+Production UI is Cloudflare Pages (`openline` → `https://openline.lukevo.com`). Worker routes on the same hostname handle `/api/*` and `/twilio/*` (`routes` in `wrangler.jsonc`). `_redirects` is for Pages SPA fallback only; Worker asset deploys ignore it (`.assetsignore`).
 
-Worker routes (replace zone/host):
+Before each UI deploy:
 
-```jsonc
-"routes": [
-  { "pattern": "openline.example.com/api/*", "zone_name": "example.com" },
-  { "pattern": "openline.example.com/twilio/*", "zone_name": "example.com" }
-]
+```bash
+dotnet publish -c Release --project ../OpenLine.WebClient/OpenLine.WebClient.csproj
+npx wrangler pages deploy ../OpenLine.WebClient/bin/Release/net10.0/publish/wwwroot --project-name openline
 ```
 
-Pages serves `/`, `_framework/*`, and the rest of the SPA. Worker routes take `/api/*` and `/twilio/*`. Access then covers the hostname with a `/twilio*` bypass.
+The Worker still serves the same WASM on `https://openline.lukevo.workers.dev` as a fallback.
 
-Locally, the Worker allows CORS from Blazor on `localhost` / `127.0.0.1` ports `5xxx` and `7xxx` (WASM `https` profile). Production should be same-origin and does not need CORS.
+Locally, the Worker allows CORS from Blazor on `localhost` / `127.0.0.1` ports `5xxx` and `7xxx`. Production on `openline.lukevo.com` is same-origin.
 
 ## 7. Run locally
 
@@ -183,10 +181,42 @@ The API is at `http://localhost:8787/api/...` with the simulated Access user `de
 
 ## 8. Deploy
 
+One-time (if not already provisioned):
+
 ```bash
-npx wrangler deploy
 npx wrangler d1 migrations apply openline --remote
 ```
+
+R2 bucket `openline-voicemail` is created automatically on first deploy if missing (`r2_buckets` in `wrangler.jsonc`). Enable R2 in the dashboard if bucket creation fails with error `10042`.
+
+Secrets (production):
+
+```bash
+npx wrangler secret put TWILIO_ACCOUNT_SID
+# … TWILIO_AUTH_TOKEN, TWILIO_API_KEY, TWILIO_API_SECRET, TWILIO_TWIML_APP_SID, TWILIO_PHONE_NUMBER
+# VAPID_* (see section 3)
+```
+
+Ship Worker + UI:
+
+```bash
+dotnet publish -c Release --project ../OpenLine.WebClient/OpenLine.WebClient.csproj
+npx wrangler deploy
+npx wrangler pages deploy ../OpenLine.WebClient/bin/Release/net10.0/publish/wwwroot --project-name openline
+```
+
+**App:** `https://openline.lukevo.com` (Pages + Worker `/api` and `/twilio` routes). Fallback: `https://openline.lukevo.workers.dev`.
+
+**Twilio webhooks** (HTTP POST). Until Access bypass exists on the custom domain, use the workers.dev host so Twilio is not challenged:
+
+| Setting | URL |
+| --- | --- |
+| Number → A call comes in | `https://openline.lukevo.workers.dev/twilio/voice/incoming` |
+| Number → A message comes in | `https://openline.lukevo.workers.dev/twilio/sms/incoming` |
+| TwiML App → Voice Request URL | `https://openline.lukevo.workers.dev/twilio/voice/outbound` |
+| Optional status callback | `https://openline.lukevo.workers.dev/twilio/voice/status` |
+
+Access: protect the hostname; **Bypass** policy on path `/twilio*`. Set `vars.POLICY_AUD` and `vars.TEAM_DOMAIN` in `wrangler.jsonc` to match the login app (not the bypass app).
 
 Confirm `observability.enabled` and `observability.traces.enabled` remain `true` in `wrangler.jsonc` (already set).
 
