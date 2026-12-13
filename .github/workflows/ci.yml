@@ -16,11 +16,9 @@ jobs:
       run:
         working-directory: OpenLine.Worker
     steps:
-      # This repo uses SHA-256 object IDs. actions/checkout cannot fetch the
-      # synthetic pull/<n>/merge commit by object id, so check out the PR head.
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ github.event_name == 'pull_request' && format('refs/pull/{0}/head', github.event.pull_request.number) || github.ref }}
+      # v4 initializes a SHA-1 repo. This repository uses SHA-256, so checkout
+      # must be v6 or newer (it detects the object format and inits accordingly).
+      - uses: actions/checkout@v7
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -33,12 +31,9 @@ jobs:
     name: Blazor publish
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ github.event_name == 'pull_request' && format('refs/pull/{0}/head', github.event.pull_request.number) || github.ref }}
+      - uses: actions/checkout@v7
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: 10.0.x
-      # This repo uses SHA-256 Git object IDs. Source Link rejects those as
-      # SourceRoot.RevisionId unless repository queries are turned off.
+      # Source Link rejects SHA-256 commit ids as SourceRoot.RevisionId.
       - run: dotnet publish OpenLine.WebClient/OpenLine.WebClient.csproj -c Release --nologo -p:EnableSourceControlManagerQueries=false
