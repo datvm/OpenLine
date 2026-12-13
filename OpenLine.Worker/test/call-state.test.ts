@@ -189,6 +189,10 @@ async function insertClient(
   push?: { p256dh: string; auth: string },
 ): Promise<ClientRow> {
   await db
+    .prepare(`INSERT OR IGNORE INTO users (email, created_at) VALUES (?, ?)`)
+    .bind(email, "2026-12-13T00:00:00.000Z")
+    .run();
+  await db
     .prepare(
       `INSERT INTO clients (
          id, user_email, identity, label, push_endpoint, push_p256dh, push_auth, last_seen
@@ -535,7 +539,9 @@ describe("dial-complete and sibling client legs", () => {
       env,
       { CallSid: "CA_out", DialCallStatus: "no-answer" },
     );
-    expect(await done.text()).toBe('<?xml version="1.0" encoding="UTF-8"?><Response></Response>');
+    const noAnswerXml = await done.text();
+    expect(noAnswerXml).toContain("<Hangup/>");
+    expect(noAnswerXml).not.toContain("<Record");
     const call = await getCallByTwilioSid(db, "CA_out");
     expect(call?.status).toBe("no-answer");
     expect(call?.ended_at).toBeTruthy();
@@ -547,7 +553,7 @@ describe("dial-complete and sibling client legs", () => {
       { CallSid: "CA_out_done", DialCallStatus: "completed", DialCallDuration: "12" },
     );
     expect(await completed.text()).not.toContain("<Record");
-    expect((await getCallByTwilioSid(db, "CA_out_done"))?.status).toBe("ringing");
+    expect((await getCallByTwilioSid(db, "CA_out_done"))?.status).toBe("completed");
   });
 
   it("records an inbound Dial-complete only while the parent is still ringing", async () => {
