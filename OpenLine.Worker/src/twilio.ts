@@ -6,14 +6,18 @@ import {
   getClientByIdentity,
   getHoldMusicUrl,
   getRingTimeoutSec,
+  getVoicemailByR2Key,
   insertCall,
   insertMessage,
   insertVoicemail,
   markCallVoicemail,
+  normalizeDeliveryStatus,
   nowIso,
   transitionCall,
+  updateMessageDelivery,
   upsertConversation,
   type CallRow,
+  type MessageDeliveryStatus,
 } from "./db";
 import { notifyAll } from "./push";
 
@@ -630,23 +634,45 @@ export async function handleRecording(
   const voicemailId = crypto.randomUUID();
   const createdAt = nowIso();
 
-  if (call.status === "no-answer") {
-    const claimed = await markCallVoicemail(env.DB, call.twilio_call_sid, createdAt);
-    if (!claimed) {
-      const current = await getCallByTwilioSid(env.DB, call.twilio_call_sid);
-      if (current?.status !== "voicemail") {
-        return new Response(null, { status: 204 });
+  try {
+    if (call.status === "no-answer") {
+      const claimed = await markCallVoicemail(env.DB, call.twilio_call_sid, createdAt);
+      if (!claimed) {
+        const current = await getCallByTwilioSid(env.DB, call.twilio_call_sid);
+        if (current?.status !== "voicemail") {
+          await env.VOICEMAIL.delete(r2Key);
+          return new Response(null, { status: 204 });
+        }
       }
     }
-  }
 
-  await insertVoicemail(env.DB, {
-    id: voicemailId,
-    call_id: call.id,
-    r2_key: r2Key,
-    duration_sec: Number.isFinite(durationSec) ? durationSec : null,
-    created_at: createdAt,
-  });
+    await insertVoicemail(env.DB, {
+      id: voicemailId,
+      call_id: call.id,
+      r2_key: r2Key,
+      duration_sec: Number.isFinite(durationSec) ? durationSec : null,
+      created_at: createdAt,
+      listened_at: null,
+      updated_at: createdAt,
+    });
+  } catch (error) {
+    const existing = await getVoicemailByR2Key(env.DB, r2Key);
+    if (existing) {
+      return new Response(null, { status: 204 });
+    }
+    try {
+      await env.VOICEMAIL.delete(r2Key);
+    } catch (deleteError) {
+      console.error(
+        JSON.stringify({
+          message: "voicemail r2 cleanup failed",
+          callSid,
+          error: deleteError instanceof Error ? deleteError.message : String(deleteError),
+        }),
+      );
+    }
+    throw error;
+  }
 
   ctx.waitUntil(
     notifyAll(env, {
@@ -732,7 +758,11 @@ export async function handleIncomingSms(
     to_e164: to,
     body,
     twilio_sid: sid,
+    delivery_status: "received",
+    error_code: null,
+    error_message: null,
     created_at: createdAt,
+    updated_at: createdAt,
   });
 
   ctx.waitUntil(
@@ -748,30 +778,97 @@ export async function handleIncomingSms(
   return emptyTwiml();
 }
 
+export type SmsSendResult =
+  | { ok: true; sid: string; status: MessageDeliveryStatus }
+  | { ok: false; error: string; code: string | null };
+
+function clipError(value: string | null | undefined): string | null {
+  const trimmed = (value ?? "").replace(/\s+/g, " ").trim();
+  if (!trimmed) {
+    return null;
+  }
+  return trimmed.slice(0, 300);
+}
+
+function asErrorCode(value: unknown): string | null {
+  if (typeof value === "number" && Number.isFinite(value)) {
+    return String(Math.trunc(value));
+  }
+  if (typeof value === "string" && value.trim()) {
+    return value.trim().slice(0, 32);
+  }
+  return null;
+}
+
 export async function sendSms(
   env: Env,
   to: string,
   body: string,
-): Promise<{ sid: string }> {
+  statusCallbackUrl: string,
+): Promise<SmsSendResult> {
   const accountSid = env.TWILIO_ACCOUNT_SID;
   const authToken = env.TWILIO_AUTH_TOKEN;
   const from = env.TWILIO_PHONE_NUMBER;
   if (!accountSid || !authToken || !from) {
-    throw new Error("Twilio SMS is not configured");
+    return { ok: false, error: "Twilio SMS is not configured", code: null };
   }
 
-  const response = await fetch(`https://api.twilio.com/2010-04-01/Accounts/${accountSid}/Messages.json`, {
-    method: "POST",
-    headers: {
-      Authorization: `Basic ${btoa(`${accountSid}:${authToken}`)}`,
-      "Content-Type": "application/x-www-form-urlencoded",
-    },
-    body: new URLSearchParams({ To: to, From: from, Body: body }),
-  });
+  const form = new URLSearchParams({ To: to, From: from, Body: body });
+  if (statusCallbackUrl) {
+    form.set("StatusCallback", statusCallbackUrl);
+  }
 
-  const payload = (await response.json()) as { sid?: string; message?: string; error_message?: string };
+  let response: Response;
+  try {
+    response = await fetch(`https://api.twilio.com/2010-04-01/Accounts/${accountSid}/Messages.json`, {
+      method: "POST",
+      headers: {
+        Authorization: `Basic ${btoa(`${accountSid}:${authToken}`)}`,
+        "Content-Type": "application/x-www-form-urlencoded",
+      },
+      body: form,
+    });
+  } catch {
+    return { ok: false, error: "Could not reach Twilio", code: null };
+  }
+
+  let payload: { sid?: string; status?: string; message?: string; error_message?: string; error_code?: unknown } = {};
+  try {
+    payload = (await response.json()) as typeof payload;
+  } catch {
+    payload = {};
+  }
+
   if (!response.ok || !payload.sid) {
-    throw new Error(payload.error_message || payload.message || `Twilio SMS failed (${response.status})`);
+    return {
+      ok: false,
+      error: clipError(payload.error_message || payload.message) ?? `Twilio SMS failed (${response.status})`,
+      code: asErrorCode(payload.error_code),
+    };
   }
-  return { sid: payload.sid };
+
+  return {
+    ok: true,
+    sid: payload.sid,
+    status: normalizeDeliveryStatus(payload.status) ?? "queued",
+  };
+}
+
+/** Twilio Message status callback. Updates the outbound row; does not store a second message. */
+export async function handleSmsStatus(env: Env, params: Record<string, string>): Promise<Response> {
+  const sid = params.MessageSid || params.SmsSid || "";
+  const status = normalizeDeliveryStatus(params.MessageStatus);
+  if (!sid || !status || status === "received") {
+    return new Response(null, { status: 204 });
+  }
+
+  await updateMessageDelivery(
+    env.DB,
+    sid,
+    status,
+    asErrorCode(params.ErrorCode),
+    clipError(params.ErrorMessage),
+    nowIso(),
+  );
+  return new Response(null, { status: 204 });
 }

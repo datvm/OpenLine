@@ -143,6 +143,7 @@ HTTP method: **POST**. Twilio signs the full URL, so the console host must be th
 | --- | --- |
 | Phone number **A call comes in** (webhook) | `/twilio/voice/incoming` |
 | Phone number **A message comes in** | `/twilio/sms/incoming` |
+| Phone number **SMS status callback** | `/twilio/sms/status` (also set per outbound message) |
 | TwiML App **Voice Request URL** | `/twilio/voice/outbound` |
 | Optional status callback | `/twilio/voice/status` |
 
@@ -285,14 +286,17 @@ Confirm `observability.enabled` and `observability.traces.enabled` remain `true`
 | POST | `/api/calls/:sid/hangup` | Ringing or bot → cancel everyone; in-progress only if identity is `answered_by_identity`. 409 otherwise. |
 | POST | `/api/calls/:sid/voicemail` | Ringing → voicemail + parent TwiML Record. In-progress and bot are 409. |
 | GET | `/api/calls/:sid/transcript` | Assistant and caller lines for that call. |
-| GET | `/api/sync?since=<iso>` | Delta of conversations, messages, calls, voicemails |
-| GET | `/api/conversations` | Ordered by `lastMessageAt` desc |
-| GET | `/api/conversations/:id/messages` | Thread |
-| POST | `/api/sms` | `{ to, body }` via Twilio |
+| GET | `/api/sync?since=<iso>` | Delta of conversations (new messages or household read), messages (including delivery updates), calls, voicemails (including listened), and `removedVoicemailIds` |
+| GET | `/api/conversations` | Ordered by `lastMessageAt` desc. `unread` is household-seen: an inbound message newer than `lastReadAt` |
+| POST | `/api/conversations/:id/read` | Sets household `last_read_at`. Any member opening the thread marks it seen for everyone |
+| GET | `/api/conversations/:id/messages` | Thread. Outbound messages include `deliveryStatus` (`queued`, `sending`, `sent`, `delivered`, `undelivered`, `failed`) |
+| POST | `/api/sms` | `{ to, body }` via Twilio. Always stores a row. Immediate Twilio failure is `deliveryStatus: failed` (HTTP 201) with `errorMessage`. Success stores the Twilio status and requests `/twilio/sms/status` |
 | GET | `/api/calls` | Recent first, limit 100 |
 | GET | `/api/voice/token` | Header `X-OpenLine-Client: <identity>` or `?identity=` |
-| GET | `/api/voicemails` | Includes `fromE164` |
+| GET | `/api/voicemails` | Includes `fromE164` and `listenedAt` (null until played) |
 | GET | `/api/voicemails/:id/audio` | Streams from R2 |
+| POST | `/api/voicemails/:id/listened` | Household listened flag. First play wins |
+| DELETE | `/api/voicemails/:id` | Deletes the R2 object, then the D1 row. Other devices learn via `removedVoicemailIds` |
 | GET | `/api/push/vapid` | `{ publicKey }` |
 
 ## Workers Free limits

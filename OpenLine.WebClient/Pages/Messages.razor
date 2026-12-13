@@ -37,12 +37,24 @@
             @foreach (var conversation in State.Conversations)
             {
                 <li>
-                    <a class="row link-row" href="@($"/messages/{conversation.Id}")">
+                    <a class="row link-row @(conversation.Unread ? "unread" : null)" href="@($"/messages/{conversation.Id}")">
                         <div>
-                            <div class="row-title">@Display.Phone(conversation.PeerE164)</div>
+                            <div class="row-title">
+                                @if (conversation.Unread)
+                                {
+                                    <span class="unread-dot" aria-hidden="true"></span>
+                                }
+                                @Display.Phone(conversation.PeerE164)
+                            </div>
                             <div class="muted clamp">@(conversation.LastBody ?? "")</div>
                         </div>
-                        <div class="row-meta">@Display.When(conversation.LastMessageAt)</div>
+                        <div class="row-meta">
+                            @if (conversation.Unread)
+                            {
+                                <span class="sr-only">Unread. </span>
+                            }
+                            @Display.When(conversation.LastMessageAt)
+                        </div>
                     </a>
                 </li>
             }

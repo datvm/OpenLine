@@ -19,8 +19,20 @@
 
     <nav class="app-nav" aria-label="Main">
         <NavLink href="/" Match="NavLinkMatch.All">Calls</NavLink>
-        <NavLink href="/messages">Messages</NavLink>
-        <NavLink href="/voicemail">Voicemail</NavLink>
+        <NavLink href="/messages">
+            Messages
+            @if (State.UnreadConversationCount > 0)
+            {
+                <span class="nav-count">@State.UnreadConversationCount</span>
+            }
+        </NavLink>
+        <NavLink href="/voicemail">
+            Voicemail
+            @if (State.UnheardVoicemailCount > 0)
+            {
+                <span class="nav-count">@State.UnheardVoicemailCount</span>
+            }
+        </NavLink>
         <NavLink href="/settings">Settings</NavLink>
     </nav>
 
