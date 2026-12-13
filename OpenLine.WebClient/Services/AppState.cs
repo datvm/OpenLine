@@ -675,6 +675,7 @@ public sealed class AppState : IAsyncDisposable
         }
 
         DropIncomingIfHandled();
+        DropLocalCallIfRemoteEnded();
     }
 
     private void MergeVoicemails(IEnumerable<VoicemailDto> voicemails)
@@ -776,6 +777,31 @@ public sealed class AppState : IAsyncDisposable
             || string.Equals(status, "cancelled", StringComparison.OrdinalIgnoreCase))
             return "Call was ended.";
         return "This call was already handled.";
+    }
+
+    private void DropLocalCallIfRemoteEnded()
+    {
+        if (!Voice.IsConnected && !Voice.IsCalling)
+            return;
+
+        var peer = Voice.Peer;
+        if (string.IsNullOrEmpty(peer))
+            return;
+
+        var mine = Calls.FirstOrDefault(c =>
+            string.Equals(c.Direction, "outbound", StringComparison.OrdinalIgnoreCase)
+            && string.Equals(c.ToE164, peer, StringComparison.OrdinalIgnoreCase)
+            && (string.IsNullOrEmpty(c.AnsweredByIdentity)
+                || string.Equals(c.AnsweredByIdentity, ClientIdentity, StringComparison.Ordinal)));
+        if (mine is null)
+            return;
+
+        if (IsLiveStatus(mine.Status)
+            || string.Equals(mine.Status, "ringing", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(mine.Status, "queued", StringComparison.OrdinalIgnoreCase))
+            return;
+
+        _ = Voice.HangupAsync();
     }
 
     private void DropIncomingIfHandled()

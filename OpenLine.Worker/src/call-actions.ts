@@ -103,7 +103,7 @@ export async function answerCall(
     return conflict(current, "Call was already handled.");
   }
 
-  const dialed = await redirectCallToDialClient(env, call.twilio_call_sid, originOf(request), actor.identity);
+  const dialed = await redirectCallToDialClient(env, call.twilio_call_sid, originOf(request, env), actor.identity);
   if (!dialed) {
     const endedAt = nowIso();
     await transitionCall(env.DB, call.twilio_call_sid, ["in-progress"], "completed", {
@@ -200,7 +200,7 @@ export async function sendCallToVoicemail(
     return conflict(current, "Call was already handled.");
   }
 
-  await redirectCallToVoicemail(env, call.twilio_call_sid, originOf(request), VOICEMAIL_PROMPT);
+  await redirectCallToVoicemail(env, call.twilio_call_sid, originOf(request, env), VOICEMAIL_PROMPT);
 
   const updated = await getCallByTwilioSid(env.DB, sid);
   return okCall(

@@ -52,7 +52,9 @@
 	"vars": {
 		// Set after the Cloudflare Access application exists.
 		"POLICY_AUD": "02ffe05e1ad0911c688f78b2171cd6ab57696871837703a7a80bf9144b6291fd",
-		"TEAM_DOMAIN": "https://lukevo.cloudflareaccess.com"
+		"TEAM_DOMAIN": "https://lukevo.cloudflareaccess.com",
+		// Twilio action/status URLs must hit a host Access does not challenge.
+		"TWILIO_PUBLIC_ORIGIN": "https://openline.lukevo.workers.dev"
 	},
 	// Simulated Access identity for `wrangler dev`. Remove to test unauthenticated /api/*.
 	"access": {

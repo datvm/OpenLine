@@ -39,20 +39,25 @@
 
   function bindCall(call) {
     voice._call = call;
+    let finished = false;
+
+    function finish(method) {
+      if (finished) return;
+      finished = true;
+      if (watch) clearInterval(watch);
+      if (voice._call === call) voice._call = null;
+      invoke(method);
+    }
+
+    const watch = setInterval(() => {
+      const status = typeof call.status === 'function' ? call.status() : '';
+      if (status === 'closed') finish('OnDisconnect');
+    }, 400);
 
     call.on('accept', () => invoke('OnConnect'));
-    call.on('disconnect', () => {
-      if (voice._call === call) voice._call = null;
-      invoke('OnDisconnect');
-    });
-    call.on('cancel', () => {
-      if (voice._call === call) voice._call = null;
-      invoke('OnCancel');
-    });
-    call.on('reject', () => {
-      if (voice._call === call) voice._call = null;
-      invoke('OnCancel');
-    });
+    call.on('disconnect', () => finish('OnDisconnect'));
+    call.on('cancel', () => finish('OnCancel'));
+    call.on('reject', () => finish('OnCancel'));
     call.on('error', (err) => invoke('OnError', errorMessage(err)));
   }
 

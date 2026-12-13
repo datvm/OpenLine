@@ -71,7 +71,16 @@ function emptyTwiml(): Response {
   return twiml("");
 }
 
-export function originOf(request: Request): string {
+function hangupTwiml(): Response {
+  return twiml("<Hangup/>");
+}
+
+export function originOf(request: Request, env?: Env): string {
+  const extra = env as (Env & { TWILIO_PUBLIC_ORIGIN?: string }) | undefined;
+  const configured = extra?.TWILIO_PUBLIC_ORIGIN?.trim().replace(/\/$/, "");
+  if (configured) {
+    return configured;
+  }
   return new URL(request.url).origin;
 }
 
@@ -134,8 +143,8 @@ export function voicemailTwimlXml(origin: string, prompt: string): string {
   return `<?xml version="1.0" encoding="UTF-8"?><Response>${voicemailTwimlInner(origin, prompt)}</Response>`;
 }
 
-function voicemailRecordTwiml(request: Request, prompt: string): Response {
-  return twiml(voicemailTwimlInner(originOf(request), prompt));
+function voicemailRecordTwiml(request: Request, env: Env, prompt: string): Response {
+  return twiml(voicemailTwimlInner(originOf(request, env), prompt));
 }
 
 function clampRingTimeoutSec(value: number): number {
@@ -334,7 +343,7 @@ export async function handleIncomingVoice(
     updated_at: now,
   });
 
-  const origin = originOf(request);
+  const origin = originOf(request, env);
   const [timeout, holdMusicUrl] = await Promise.all([getRingTimeoutSec(env.DB), getHoldMusicUrl(env.DB)]);
 
   if (inserted) {
@@ -387,23 +396,25 @@ export async function handleDialComplete(
 
   if (call.direction !== "inbound") {
     if (dialStatus === "completed" || dialStatus === "answered") {
-      await transitionCall(env.DB, call.twilio_call_sid, ["in-progress"], "completed", {
+      await transitionCall(env.DB, call.twilio_call_sid, ["in-progress", "ringing"], "completed", {
         updatedAt: now,
         endedAt: now,
         durationSec: duration,
       });
     } else if (dialStatus === "canceled") {
-      await transitionCall(env.DB, call.twilio_call_sid, ["ringing"], "canceled", {
+      await transitionCall(env.DB, call.twilio_call_sid, ["ringing", "in-progress"], "canceled", {
         updatedAt: now,
         endedAt: now,
       });
     } else if (dialStatus === "no-answer" || dialStatus === "busy" || dialStatus === "failed") {
-      await transitionCall(env.DB, call.twilio_call_sid, ["ringing"], "no-answer", {
+      await transitionCall(env.DB, call.twilio_call_sid, ["ringing", "in-progress"], "no-answer", {
         updatedAt: now,
         endedAt: now,
       });
     }
-    return emptyTwiml();
+    // Empty TwiML leaves the Voice JS parent waiting; Hangup + REST tears it down now.
+    await hangupTwilioCall(env, call.twilio_call_sid);
+    return hangupTwiml();
   }
 
   // Answer Dial connected, then the bridged call ended.
@@ -413,7 +424,7 @@ export async function handleDialComplete(
       endedAt: now,
       durationSec: duration,
     });
-    return emptyTwiml();
+    return hangupTwiml();
   }
 
   // Alice tapped Answer but this Device never accept()ed.
@@ -444,7 +455,7 @@ export async function handleDialComplete(
   if (!(await mayRecordVoicemail(env, call.twilio_call_sid, now))) {
     return emptyTwiml();
   }
-  return voicemailRecordTwiml(request, VOICEMAIL_PROMPT);
+  return voicemailRecordTwiml(request, env, VOICEMAIL_PROMPT);
 }
 
 export async function handleVoiceStatus(env: Env, params: Record<string, string>): Promise<Response> {
@@ -459,6 +470,28 @@ export async function handleVoiceStatus(env: Env, params: Record<string, string>
   const identity = clientIdentityFromTwilio(params.To || params.Called);
   const now = nowIso();
   const duration = parseDuration(params.CallDuration || params.DialCallDuration);
+
+  if (call.direction === "outbound") {
+    if (mapped === "in-progress") {
+      await claimRingingCall(
+        env.DB,
+        call.twilio_call_sid,
+        call.answered_by_email,
+        call.answered_by_identity,
+        now,
+      );
+      return new Response(null, { status: 204 });
+    }
+    if (mapped === "completed" || mapped === "canceled" || mapped === "no-answer") {
+      await transitionCall(env.DB, call.twilio_call_sid, ["ringing", "in-progress"], mapped, {
+        updatedAt: now,
+        endedAt: now,
+        durationSec: duration,
+      });
+      await hangupTwilioCall(env, call.twilio_call_sid);
+    }
+    return new Response(null, { status: 204 });
+  }
 
   // Inbound child Client legs: Alice's answered claims the parent. Bob's
   // completed/canceled/no-answer must not end a call Alice already owns.
@@ -518,13 +551,6 @@ export async function handleVoiceStatus(env: Env, params: Record<string, string>
       endedAt: now,
     });
     return new Response(null, { status: 204 });
-  }
-
-  if (mapped === "no-answer" && call.direction === "outbound") {
-    await transitionCall(env.DB, call.twilio_call_sid, ["ringing"], "no-answer", {
-      updatedAt: now,
-      endedAt: now,
-    });
   }
 
   return new Response(null, { status: 204 });
@@ -664,8 +690,8 @@ export async function handleOutboundVoice(
     updated_at: now,
   });
 
-  const statusUrl = `${originOf(request)}/twilio/voice/status`;
-  const actionUrl = `${originOf(request)}/twilio/voice/dial-complete`;
+  const statusUrl = `${originOf(request, env)}/twilio/voice/status`;
+  const actionUrl = `${originOf(request, env)}/twilio/voice/dial-complete`;
   return twiml(
     `<Dial callerId="${xmlEscape(callerId)}" answerOnBridge="true" timeout="60" action="${xmlEscape(actionUrl)}" method="POST"><Number statusCallback="${xmlEscape(statusUrl)}" statusCallbackEvent="answered completed">${xmlEscape(to)}</Number></Dial>`,
   );
