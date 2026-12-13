@@ -19,6 +19,7 @@ export type ClientRow = {
   push_auth: string | null;
   last_seen: string | null;
   revoked_at: string | null;
+  voice_active_at: string | null;
 };
 
 export type ConversationRow = {
@@ -352,7 +353,28 @@ export async function touchClient(db: D1Database, identity: string, lastSeen: st
     .run();
 }
 
+/** Voice SDK registration heartbeat window. Older than this is not Dialed. */
+export const VOICE_ACTIVE_WINDOW_MS = 45_000;
+
+export async function setClientVoiceActive(
+  db: D1Database,
+  id: string,
+  userEmail: string,
+  voiceActiveAt: string | null,
+): Promise<boolean> {
+  const result = await db
+    .prepare(
+      `UPDATE clients
+       SET voice_active_at = ?
+       WHERE id = ? AND user_email = ? AND revoked_at IS NULL`,
+    )
+    .bind(voiceActiveAt, id, userEmail)
+    .run();
+  return (result.meta.changes ?? 0) > 0;
+}
+
 export async function listRingableIdentities(db: D1Database): Promise<string[]> {
+  const cutoff = new Date(Date.now() - VOICE_ACTIVE_WINDOW_MS).toISOString();
   const result = await db
     .prepare(
       `SELECT c.identity AS identity
@@ -360,9 +382,12 @@ export async function listRingableIdentities(db: D1Database): Promise<string[]> 
        JOIN users u ON u.email = c.user_email
        WHERE c.revoked_at IS NULL
          AND u.do_not_ring = 0
+         AND c.voice_active_at IS NOT NULL
+         AND c.voice_active_at >= ?
        ORDER BY c.last_seen IS NULL, c.last_seen DESC
        LIMIT 10`,
     )
+    .bind(cutoff)
     .all<{ identity: string }>();
   return result.results.map((row) => row.identity);
 }
@@ -489,6 +514,72 @@ export async function getCallByTwilioSid(db: D1Database, twilioCallSid: string):
     .first<CallRow>();
 }
 
+export type CallTransitionExtras = {
+  updatedAt: string;
+  answeredByEmail?: string | null;
+  answeredByIdentity?: string | null;
+  endedAt?: string | null;
+  durationSec?: number | null;
+  /** Extra WHERE: this identity already owns the live call. Sibling legs fail closed. */
+  requireAnsweredByIdentity?: string;
+};
+
+/**
+ * First-writer-wins call state machine. One conditional UPDATE; true iff this
+ * caller won the row (`meta.changes > 0`). Losers must fail closed (empty TwiML
+ * or 204; no Record, R2, or push).
+ *
+ * Legal inbound transitions on the parent `twilio_call_sid`:
+ *   ringing     → in-progress | no-answer | canceled | voicemail
+ *   no-answer   → voicemail     (only after a recording is stored)
+ *   in-progress → completed     (bridged winner only; never voicemail/bot/sibling-cancel)
+ *
+ * Future: ringing → bot (Gemini). Not implemented; do not add a live handler yet.
+ */
+export async function transitionCall(
+  db: D1Database,
+  twilioCallSid: string,
+  fromStatuses: readonly CallRow["status"][],
+  toStatus: CallRow["status"],
+  extras: CallTransitionExtras,
+): Promise<boolean> {
+  if (fromStatuses.length === 0) {
+    return false;
+  }
+
+  const setClauses = ["status = ?", "updated_at = ?"];
+  const binds: Array<string | number | null> = [toStatus, extras.updatedAt];
+
+  if (extras.answeredByEmail !== undefined) {
+    setClauses.push("answered_by_email = ?");
+    binds.push(extras.answeredByEmail);
+  }
+  if (extras.answeredByIdentity !== undefined) {
+    setClauses.push("answered_by_identity = ?");
+    binds.push(extras.answeredByIdentity);
+  }
+  if (extras.endedAt !== undefined) {
+    setClauses.push("ended_at = ?");
+    binds.push(extras.endedAt);
+  }
+  if (extras.durationSec !== undefined) {
+    setClauses.push("duration_sec = COALESCE(?, duration_sec)");
+    binds.push(extras.durationSec);
+  }
+
+  const fromPlaceholders = fromStatuses.map(() => "?").join(", ");
+  let sql = `UPDATE calls SET ${setClauses.join(", ")} WHERE twilio_call_sid = ? AND status IN (${fromPlaceholders})`;
+  binds.push(twilioCallSid, ...fromStatuses);
+
+  if (extras.requireAnsweredByIdentity !== undefined) {
+    sql += " AND answered_by_identity = ?";
+    binds.push(extras.requireAnsweredByIdentity);
+  }
+
+  const result = await db.prepare(sql).bind(...binds).run();
+  return (result.meta.changes ?? 0) > 0;
+}
+
 export async function claimRingingCall(
   db: D1Database,
   twilioCallSid: string,
@@ -496,41 +587,15 @@ export async function claimRingingCall(
   answeredByIdentity: string | null,
   updatedAt: string,
 ): Promise<boolean> {
-  const result = await db
-    .prepare(
-      `UPDATE calls
-       SET status = 'in-progress', answered_by_email = ?, answered_by_identity = ?, updated_at = ?
-       WHERE twilio_call_sid = ? AND status = 'ringing'`,
-    )
-    .bind(answeredByEmail, answeredByIdentity, updatedAt, twilioCallSid)
-    .run();
-  return (result.meta.changes ?? 0) > 0;
+  return transitionCall(db, twilioCallSid, ["ringing"], "in-progress", {
+    updatedAt,
+    answeredByEmail,
+    answeredByIdentity,
+  });
 }
 
-export async function endActiveCall(
-  db: D1Database,
-  twilioCallSid: string,
-  status: CallRow["status"],
-  endedAt: string,
-  updatedAt: string,
-  durationSec?: number | null,
-): Promise<boolean> {
-  const result = await db
-    .prepare(
-      `UPDATE calls
-       SET status = ?, ended_at = ?, duration_sec = COALESCE(?, duration_sec), updated_at = ?
-       WHERE twilio_call_sid = ? AND status IN ('ringing', 'in-progress')`,
-    )
-    .bind(status, endedAt, durationSec ?? null, updatedAt, twilioCallSid)
-    .run();
-  return (result.meta.changes ?? 0) > 0;
-}
-
-export async function markCallVoicemail(db: D1Database, twilioCallSid: string, updatedAt: string): Promise<void> {
-  await db
-    .prepare(`UPDATE calls SET status = 'voicemail', updated_at = ? WHERE twilio_call_sid = ?`)
-    .bind(updatedAt, twilioCallSid)
-    .run();
+export async function markCallVoicemail(db: D1Database, twilioCallSid: string, updatedAt: string): Promise<boolean> {
+  return transitionCall(db, twilioCallSid, ["no-answer"], "voicemail", { updatedAt });
 }
 
 export async function listCalls(db: D1Database, limit = 100): Promise<CallRow[]> {

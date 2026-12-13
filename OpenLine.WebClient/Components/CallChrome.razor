@@ -14,8 +14,12 @@ else if (!string.IsNullOrEmpty(State.ActionError))
 {
     <div class="banner banner-warn" role="status">@State.ActionError</div>
 }
+else if (!string.IsNullOrEmpty(State.ActionNotice))
+{
+    <div class="banner" role="status">@State.ActionNotice</div>
+}
 
-@if (State.Voice.IsIncoming)
+@if (State.ShowIncoming)
 {
     <div class="banner banner-incoming" role="alert">
         <div>
@@ -24,7 +28,8 @@ else if (!string.IsNullOrEmpty(State.ActionError))
         </div>
         <div class="banner-actions">
             <button type="button" class="btn primary" @onclick="AnswerAsync">Answer</button>
-            <button type="button" class="btn" @onclick="DeclineAsync">Decline</button>
+            <button type="button" class="btn danger" @onclick="EndCallAsync">End call</button>
+            <button type="button" class="btn" @onclick="VoicemailAsync">Voicemail</button>
         </div>
     </div>
 }
@@ -82,7 +87,9 @@ else if (State.RemoteActiveCall is { } remote)
 
     private Task AnswerAsync() => State.AcceptIncomingAsync();
 
-    private Task DeclineAsync() => State.DeclineIncomingAsync();
+    private Task EndCallAsync() => State.EndIncomingCallAsync();
+
+    private Task VoicemailAsync() => State.SendIncomingToVoicemailAsync();
 
     private Task HangupAsync() => State.HangupAsync();
 

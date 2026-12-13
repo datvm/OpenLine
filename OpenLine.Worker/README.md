@@ -117,6 +117,25 @@ Point the Twilio number and TwiML App at the Worker (custom domain, or a `worker
 
 HTTP method: **POST**. HTTP(S) is required; Twilio signatures are checked on every `/twilio/*` request.
 
+## Call state machine
+
+The parent `calls` row is a **single-winner** state machine. Every transition is a conditional `UPDATE ... WHERE status IN (...)`; the first writer wins (`meta.changes > 0`). Losers fail closed: empty TwiML or 204, no `<Record>`, no R2, no push.
+
+Inbound transitions:
+
+| From | To | When |
+| --- | --- | --- |
+| `ringing` | `in-progress` | First claiming **Answer** (`POST /api/calls/:sid/answer` and/or Client `answered`). A second client gets HTTP 409 and must not `accept()`. |
+| `ringing` | `canceled` | First claiming **End call** (`POST /api/calls/:sid/hangup`) or the PSTN caller hung up. Twilio parent Call `Status=completed` (fallback `canceled`). No Record. |
+| `ringing` | `voicemail` | First claiming **Voicemail** (`POST /api/calls/:sid/voicemail`). Parent Call is updated with the same Say+Record TwiML as Dial timeout. |
+| `ringing` | `no-answer` | Dial timeout / busy / failed, or nobody Voice-registered to ring. Only the winner (or an already-missed / already-voicemail row) gets Say+Record. |
+| `no-answer` | `voicemail` | After a recording is stored in R2. Hang-up with no message stays `no-answer`. |
+| `in-progress` | `completed` | Bridged call ended (winner's Client `completed`, Dial `completed`, parent status, or Alice hangup). |
+
+Presence: Twilio `<Dial><Client>` only includes identities with `voice_active_at` within the last 45 seconds (plus not revoked and user `do_not_ring=0`). If that list is empty, incoming TwiML goes **straight to `<Record>`** — no Dial.
+
+Never: `in-progress` → voicemail / bot / canceled-by-sibling. Outbound Dial-complete does not take the inbound voicemail path. Client `statusCallbackEvent` stays `answered completed`; inbound child `canceled` / `no-answer` / `reject()` are ignored so Bob cannot end Alice's call. Bot handling is not implemented.
+
 Create a **Standard API Key** (not Restricted) for Access Tokens. The TwiML App SID goes in `TWILIO_TWIML_APP_SID`.
 
 ## 6. Pages on the same hostname
@@ -163,6 +182,10 @@ Confirm `observability.enabled` and `observability.traces.enabled` remain `true`
 | POST/GET | `/api/clients` | Register / list household clients |
 | DELETE | `/api/clients/:id` | Revoke (`revoked_at`) |
 | PUT | `/api/clients/:id/push` | `{ endpoint, p256dh, auth }` |
+| PUT | `/api/clients/:id/voice-active` | `{ active: true\|false }` — owning user only; sets `voice_active_at` |
+| POST | `/api/calls/:sid/answer` | Claim ringing → `in-progress`. Header `X-OpenLine-Client` required. 409 if lost. |
+| POST | `/api/calls/:sid/hangup` | Ringing → cancel everyone; in-progress only if identity is `answered_by_identity`. 409 otherwise. |
+| POST | `/api/calls/:sid/voicemail` | Ringing → voicemail + parent TwiML Record. In-progress is 409. |
 | GET | `/api/sync?since=<iso>` | Delta of conversations, messages, calls, voicemails |
 | GET | `/api/conversations` | Ordered by `lastMessageAt` desc |
 | GET | `/api/conversations/:id/messages` | Thread |

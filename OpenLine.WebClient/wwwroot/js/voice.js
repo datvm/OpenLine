@@ -1,5 +1,6 @@
 // Twilio Voice lives entirely in the browser. Never send MediaStream/PCM into WASM.
-// C# may only call: init, register, accept, reject, hangup, mute, connect, destroy.
+// C# may only call: init, register, unregister, accept, ignore, hangup, mute, connect, destroy.
+// reject() is not a claiming action and is unused — End call hangs up everyone via the Worker.
 (function (global) {
   const voice = {
     _device: null,
@@ -20,6 +21,18 @@
     if (!err) return 'Voice error';
     if (typeof err === 'string') return err;
     return err.message || err.description || err.twilioError?.message || String(err);
+  }
+
+  function customParam(call, name) {
+    const params = call && call.customParameters;
+    if (!params) return '';
+    if (typeof params.get === 'function') {
+      return params.get(name) || '';
+    }
+    if (typeof params === 'object' && params[name]) {
+      return params[name];
+    }
+    return '';
   }
 
   function bindCall(call) {
@@ -65,7 +78,8 @@
       const from = (call.parameters && (call.parameters.From || call.parameters.from))
         || call.from
         || '';
-      invoke('OnIncoming', String(from));
+      const parentSid = customParam(call, 'parentCallSid') || customParam(call, 'ParentCallSid') || '';
+      invoke('OnIncoming', String(from), String(parentSid));
     });
 
     device.on('error', (err) => invoke('OnError', errorMessage(err)));
@@ -86,13 +100,21 @@
     await voice._registering;
   }
 
+  async function unregister() {
+    if (!voice._device) return;
+    try {
+      await voice._device.unregister();
+    } catch (_) { /* ignore */ }
+  }
+
   function accept() {
     voice._call?.accept();
   }
 
-  function reject() {
-    voice._call?.reject();
-    voice._call = null;
+  function ignore() {
+    try {
+      voice._call?.ignore();
+    } catch (_) { /* ignore */ }
   }
 
   function hangup() {
@@ -136,8 +158,9 @@
   global.openLineVoice = {
     init,
     register,
+    unregister,
     accept,
-    reject,
+    ignore,
     hangup,
     mute,
     connect,

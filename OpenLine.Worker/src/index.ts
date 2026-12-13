@@ -1,5 +1,11 @@
 import { requireUser } from "./auth";
 import {
+  answerCall,
+  hangupCall,
+  requireActingClient,
+  sendCallToVoicemail,
+} from "./call-actions";
+import {
   getClientById,
   getConversation,
   getVoicemail,
@@ -13,6 +19,7 @@ import {
   nowIso,
   revokeClient,
   saveClientPush,
+  setClientVoiceActive,
   syncSince,
   toCall,
   toClient,
@@ -257,6 +264,28 @@ async function handleApi(
       return noContent(request);
     }
 
+    const voiceActiveMatch = path.match(/^\/api\/clients\/([^/]+)\/voice-active$/);
+    if (method === "PUT" && voiceActiveMatch) {
+      const id = decodeURIComponent(voiceActiveMatch[1]);
+      const client = await getClientById(env.DB, id);
+      if (!client || client.revoked_at) {
+        return json(request, { error: "Not found" }, 404);
+      }
+      if (client.user_email !== user.email) {
+        return json(request, { error: "Forbidden" }, 403);
+      }
+      const body = await readJson<{ active?: boolean }>(request);
+      const active = asBool(body.active);
+      if (active === undefined) {
+        return json(request, { error: "active is required" }, 400);
+      }
+      const saved = await setClientVoiceActive(env.DB, id, user.email, active ? nowIso() : null);
+      if (!saved) {
+        return json(request, { error: "Not found" }, 404);
+      }
+      return noContent(request);
+    }
+
     if (method === "GET" && path === "/api/sync") {
       const since = url.searchParams.get("since") ?? "1970-01-01T00:00:00.000Z";
       if (Number.isNaN(Date.parse(since))) {
@@ -318,6 +347,23 @@ async function handleApi(
     if (method === "GET" && path === "/api/calls") {
       const calls = await listCalls(env.DB, 100);
       return json(request, { calls: calls.map(toCall) });
+    }
+
+    const callActionMatch = path.match(/^\/api\/calls\/([^/]+)\/(answer|hangup|voicemail)$/);
+    if (method === "POST" && callActionMatch) {
+      const sid = decodeURIComponent(callActionMatch[1]);
+      const action = callActionMatch[2];
+      const actor = await requireActingClient(request, env, user.email);
+      if (!("ok" in actor)) {
+        return json(request, actor.body, actor.status);
+      }
+      const result =
+        action === "answer"
+          ? await answerCall(env, sid, actor.client)
+          : action === "hangup"
+            ? await hangupCall(env, sid, actor.client)
+            : await sendCallToVoicemail(env, request, sid, actor.client);
+      return json(request, result.body, result.status);
     }
 
     if (method === "GET" && path === "/api/voice/token") {

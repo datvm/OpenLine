@@ -251,6 +251,7 @@ label.check input {
     display: flex;
     gap: 0.4rem;
     flex-shrink: 0;
+    flex-wrap: wrap;
 }
 
 .timer {

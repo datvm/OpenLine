@@ -20,6 +20,7 @@ public sealed class VoiceClient : IAsyncDisposable
     public bool IsCalling { get; private set; }
     public bool IsMuted { get; private set; }
     public string? IncomingFrom { get; private set; }
+    public string? IncomingParentCallSid { get; private set; }
     public string? Peer { get; private set; }
     public string? LastError { get; private set; }
     public DateTimeOffset? ConnectedAt { get; private set; }
@@ -48,9 +49,32 @@ public sealed class VoiceClient : IAsyncDisposable
 
     public Task AcceptAsync() => _js.InvokeVoidAsync("openLineVoice.accept").AsTask();
 
-    public async Task RejectAsync()
+    public async Task UnregisterAsync()
     {
-        await _js.InvokeVoidAsync("openLineVoice.reject");
+        try
+        {
+            await _js.InvokeVoidAsync("openLineVoice.unregister");
+        }
+        catch
+        {
+            // JS may already be gone.
+        }
+
+        IsRegistered = false;
+        Notify();
+    }
+
+    public async Task IgnoreAsync()
+    {
+        try
+        {
+            await _js.InvokeVoidAsync("openLineVoice.ignore");
+        }
+        catch
+        {
+            // No live invite is fine.
+        }
+
         ClearIncoming();
         Notify();
     }
@@ -100,9 +124,10 @@ public sealed class VoiceClient : IAsyncDisposable
     }
 
     [JSInvokable]
-    public Task OnIncoming(string from)
+    public Task OnIncoming(string from, string parentCallSid)
     {
         IncomingFrom = from;
+        IncomingParentCallSid = string.IsNullOrWhiteSpace(parentCallSid) ? null : parentCallSid.Trim();
         Peer = from;
         IsIncoming = true;
         IsCalling = false;
@@ -154,6 +179,7 @@ public sealed class VoiceClient : IAsyncDisposable
     {
         IsIncoming = false;
         IncomingFrom = null;
+        IncomingParentCallSid = null;
     }
 
     private void ResetCall()
@@ -163,6 +189,7 @@ public sealed class VoiceClient : IAsyncDisposable
         IsCalling = false;
         IsMuted = false;
         IncomingFrom = null;
+        IncomingParentCallSid = null;
         Peer = null;
         ConnectedAt = null;
     }

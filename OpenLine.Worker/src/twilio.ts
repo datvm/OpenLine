@@ -1,7 +1,6 @@
 import twilio from "twilio";
 import {
   claimRingingCall,
-  endActiveCall,
   getCallByTwilioSid,
   getClientByIdentity,
   insertCall,
@@ -10,6 +9,7 @@ import {
   listRingableIdentities,
   markCallVoicemail,
   nowIso,
+  transitionCall,
   upsertConversation,
   getRingTimeoutSec,
   type CallRow,
@@ -68,7 +68,7 @@ function emptyTwiml(): Response {
   return twiml("");
 }
 
-function originOf(request: Request): string {
+export function originOf(request: Request): string {
   return new URL(request.url).origin;
 }
 
@@ -112,17 +112,116 @@ function mapCallStatus(raw: string | undefined): CallRow["status"] | null {
   }
 }
 
-async function lookupCall(
+function parseDuration(raw: string | undefined): number | null {
+  if (!raw) {
+    return null;
+  }
+  const parsed = Number.parseInt(raw, 10);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+export const VOICEMAIL_PROMPT = "Please leave a message after the tone.";
+export const NO_DEVICE_VOICEMAIL_PROMPT = "No one is available. Please leave a message after the tone.";
+
+export function voicemailTwimlInner(origin: string, prompt: string): string {
+  const recordingUrl = `${origin}/twilio/voice/recording`;
+  return `<Say>${xmlEscape(prompt)}</Say><Record playBeep="true" maxLength="180" timeout="5" recordingStatusCallback="${xmlEscape(recordingUrl)}" recordingStatusCallbackMethod="POST"/>`;
+}
+
+export function voicemailTwimlXml(origin: string, prompt: string): string {
+  return `<?xml version="1.0" encoding="UTF-8"?><Response>${voicemailTwimlInner(origin, prompt)}</Response>`;
+}
+
+function voicemailRecordTwiml(request: Request, prompt: string): Response {
+  return twiml(voicemailTwimlInner(originOf(request), prompt));
+}
+
+async function updateTwilioCall(env: Env, callSid: string, fields: Record<string, string>): Promise<boolean> {
+  const accountSid = env.TWILIO_ACCOUNT_SID;
+  const authToken = env.TWILIO_AUTH_TOKEN;
+  if (!accountSid || !authToken) {
+    console.error(JSON.stringify({ message: "twilio call update missing credentials", callSid }));
+    return false;
+  }
+
+  const response = await fetch(
+    `https://api.twilio.com/2010-04-01/Accounts/${accountSid}/Calls/${encodeURIComponent(callSid)}.json`,
+    {
+      method: "POST",
+      headers: {
+        Authorization: `Basic ${btoa(`${accountSid}:${authToken}`)}`,
+        "Content-Type": "application/x-www-form-urlencoded",
+      },
+      body: new URLSearchParams(fields),
+    },
+  );
+
+  if (!response.ok) {
+    const text = await response.text();
+    console.error(
+      JSON.stringify({
+        message: "twilio call update failed",
+        status: response.status,
+        callSid,
+        body: text.slice(0, 500),
+      }),
+    );
+    return false;
+  }
+
+  return true;
+}
+
+/** Hang up the parent PSTN call. Prefer completed; ringing-only legs may need canceled. */
+export async function hangupTwilioCall(env: Env, callSid: string): Promise<boolean> {
+  if (await updateTwilioCall(env, callSid, { Status: "completed" })) {
+    return true;
+  }
+  return updateTwilioCall(env, callSid, { Status: "canceled" });
+}
+
+export async function redirectCallToVoicemail(
+  env: Env,
+  callSid: string,
+  origin: string,
+  prompt: string,
+): Promise<boolean> {
+  return updateTwilioCall(env, callSid, { Twiml: voicemailTwimlXml(origin, prompt) });
+}
+
+/** True if this caller may return Say+Record: we just claimed missed, or VM was already claimed. */
+async function mayRecordVoicemail(env: Env, twilioCallSid: string, now: string): Promise<boolean> {
+  const claimed = await transitionCall(env.DB, twilioCallSid, ["ringing"], "no-answer", {
+    updatedAt: now,
+    endedAt: now,
+  });
+  if (claimed) {
+    return true;
+  }
+  const current = await getCallByTwilioSid(env.DB, twilioCallSid);
+  return current?.status === "no-answer" || current?.status === "voicemail";
+}
+
+/**
+ * Parent row only. Child CallSids are not stored; ParentCallSid must point at
+ * the inbound/outbound parent before a child event may mutate it.
+ */
+async function lookupParentCall(
   env: Env,
   params: Record<string, string>,
-): Promise<CallRow | null> {
-  const candidates = [params.ParentCallSid, params.CallSid, params.DialCallSid, params.DialedCallSid].filter(
-    (sid): sid is string => Boolean(sid),
-  );
-  for (const sid of candidates) {
-    const row = await getCallByTwilioSid(env.DB, sid);
+): Promise<{ call: CallRow; source: "self" | "child" } | null> {
+  const parentSid = params.ParentCallSid;
+  if (parentSid) {
+    const parent = await getCallByTwilioSid(env.DB, parentSid);
+    if (parent) {
+      return { call: parent, source: "child" };
+    }
+  }
+  const callSid = params.CallSid;
+  if (callSid) {
+    const row = await getCallByTwilioSid(env.DB, callSid);
     if (row) {
-      return row;
+      return { call: row, source: "self" };
     }
   }
   return null;
@@ -174,16 +273,16 @@ export async function handleIncomingVoice(
   const actionUrl = `${originOf(request)}/twilio/voice/dial-complete`;
 
   if (identities.length === 0) {
-    const recordingUrl = `${originOf(request)}/twilio/voice/recording`;
-    return twiml(
-      `<Say>No one is available. Please leave a message after the tone.</Say><Record playBeep="true" maxLength="180" timeout="5" recordingStatusCallback="${xmlEscape(recordingUrl)}" recordingStatusCallbackMethod="POST"/>`,
-    );
+    if (!(await mayRecordVoicemail(env, callSid, now))) {
+      return emptyTwiml();
+    }
+    return voicemailRecordTwiml(request, NO_DEVICE_VOICEMAIL_PROMPT);
   }
 
   const clients = identities
     .map(
       (identity) =>
-        `<Client statusCallback="${xmlEscape(statusUrl)}" statusCallbackEvent="answered completed">${xmlEscape(identity)}</Client>`,
+        `<Client statusCallback="${xmlEscape(statusUrl)}" statusCallbackEvent="answered completed"><Identity>${xmlEscape(identity)}</Identity><Parameter name="parentCallSid" value="${xmlEscape(callSid)}"/></Client>`,
     )
     .join("");
 
@@ -192,58 +291,159 @@ export async function handleIncomingVoice(
   );
 }
 
+/** Dial `action`: branch on DialCallStatus and the D1 claim. Losers get empty TwiML. */
 export async function handleDialComplete(
   request: Request,
   env: Env,
   params: Record<string, string>,
 ): Promise<Response> {
-  const call = await lookupCall(env, params);
-  if (!call || call.direction !== "inbound" || call.status !== "ringing") {
+  const callSid = params.CallSid;
+  if (!callSid) {
+    return emptyTwiml();
+  }
+  const call = await getCallByTwilioSid(env.DB, callSid);
+  if (!call) {
     return emptyTwiml();
   }
 
-  const recordingUrl = `${originOf(request)}/twilio/voice/recording`;
-  return twiml(
-    `<Say>Please leave a message after the tone.</Say><Record playBeep="true" maxLength="180" timeout="5" recordingStatusCallback="${xmlEscape(recordingUrl)}" recordingStatusCallbackMethod="POST"/>`,
-  );
+  const dialStatus = (params.DialCallStatus ?? "").toLowerCase();
+  const now = nowIso();
+  const duration = parseDuration(params.DialCallDuration);
+
+  if (call.direction !== "inbound") {
+    if (dialStatus === "completed" || dialStatus === "answered") {
+      await transitionCall(env.DB, call.twilio_call_sid, ["in-progress"], "completed", {
+        updatedAt: now,
+        endedAt: now,
+        durationSec: duration,
+      });
+    } else if (dialStatus === "canceled") {
+      await transitionCall(env.DB, call.twilio_call_sid, ["ringing"], "canceled", {
+        updatedAt: now,
+        endedAt: now,
+      });
+    } else if (dialStatus === "no-answer" || dialStatus === "busy" || dialStatus === "failed") {
+      await transitionCall(env.DB, call.twilio_call_sid, ["ringing"], "no-answer", {
+        updatedAt: now,
+        endedAt: now,
+      });
+    }
+    return emptyTwiml();
+  }
+
+  if (dialStatus === "completed" || dialStatus === "answered") {
+    await transitionCall(env.DB, call.twilio_call_sid, ["in-progress"], "completed", {
+      updatedAt: now,
+      endedAt: now,
+      durationSec: duration,
+    });
+    return emptyTwiml();
+  }
+
+  if (dialStatus === "canceled") {
+    const claimed = await transitionCall(env.DB, call.twilio_call_sid, ["ringing"], "canceled", {
+      updatedAt: now,
+      endedAt: now,
+    });
+    if (claimed) {
+      return emptyTwiml();
+    }
+    // REST send-to-voicemail already claimed; Dial action must not Hangup the Record.
+    const current = await getCallByTwilioSid(env.DB, call.twilio_call_sid);
+    if (current?.status === "voicemail" || current?.status === "no-answer") {
+      return voicemailRecordTwiml(request, VOICEMAIL_PROMPT);
+    }
+    return emptyTwiml();
+  }
+
+  if (dialStatus === "no-answer" || dialStatus === "busy" || dialStatus === "failed") {
+    if (!(await mayRecordVoicemail(env, call.twilio_call_sid, now))) {
+      return emptyTwiml();
+    }
+    return voicemailRecordTwiml(request, VOICEMAIL_PROMPT);
+  }
+
+  return emptyTwiml();
 }
 
 export async function handleVoiceStatus(env: Env, params: Record<string, string>): Promise<Response> {
-  const now = nowIso();
-  const call = await lookupCall(env, params);
-  if (!call) {
+  const target = await lookupParentCall(env, params);
+  if (!target) {
     return new Response(null, { status: 204 });
   }
 
+  const { call, source } = target;
   const rawStatus = params.CallStatus || params.DialCallStatus || params.CallStatusEvent;
   const mapped = mapCallStatus(rawStatus);
   const identity = clientIdentityFromTwilio(params.To || params.Called);
+  const now = nowIso();
+  const duration = parseDuration(params.CallDuration || params.DialCallDuration);
 
-  if (mapped === "in-progress") {
-    let email: string | null = call.answered_by_email;
-    let answeredIdentity = identity ?? call.answered_by_identity;
-    if (answeredIdentity) {
-      const client = await getClientByIdentity(env.DB, answeredIdentity);
-      if (client) {
-        email = client.user_email;
-        answeredIdentity = client.identity;
+  // Inbound child Client legs: Alice's answered claims the parent. Bob's
+  // completed/canceled/no-answer must not end a call Alice already owns.
+  if (source === "child" && call.direction === "inbound") {
+    if (mapped === "in-progress") {
+      if (!identity) {
+        return new Response(null, { status: 204 });
       }
+      const client = await getClientByIdentity(env.DB, identity);
+      await claimRingingCall(
+        env.DB,
+        call.twilio_call_sid,
+        client?.user_email ?? null,
+        client?.identity ?? identity,
+        now,
+      );
+      return new Response(null, { status: 204 });
     }
-    await claimRingingCall(env.DB, call.twilio_call_sid, email, answeredIdentity, now);
+
+    if (mapped === "completed" && identity) {
+      await transitionCall(env.DB, call.twilio_call_sid, ["in-progress"], "completed", {
+        updatedAt: now,
+        endedAt: now,
+        durationSec: duration,
+        requireAnsweredByIdentity: identity,
+      });
+    }
+
     return new Response(null, { status: 204 });
   }
 
-  if (mapped === "completed" || mapped === "canceled" || mapped === "no-answer") {
-    const durationRaw = params.CallDuration || params.DialCallDuration;
-    const duration = durationRaw ? Number.parseInt(durationRaw, 10) : null;
-    await endActiveCall(
-      env.DB,
-      call.twilio_call_sid,
-      mapped,
-      now,
-      now,
-      Number.isFinite(duration) ? duration : null,
-    );
+  if (mapped === "in-progress") {
+    if (source === "child") {
+      await claimRingingCall(
+        env.DB,
+        call.twilio_call_sid,
+        call.answered_by_email,
+        call.answered_by_identity,
+        now,
+      );
+    }
+    return new Response(null, { status: 204 });
+  }
+
+  if (mapped === "completed") {
+    await transitionCall(env.DB, call.twilio_call_sid, ["in-progress"], "completed", {
+      updatedAt: now,
+      endedAt: now,
+      durationSec: duration,
+    });
+    return new Response(null, { status: 204 });
+  }
+
+  if (mapped === "canceled") {
+    await transitionCall(env.DB, call.twilio_call_sid, ["ringing"], "canceled", {
+      updatedAt: now,
+      endedAt: now,
+    });
+    return new Response(null, { status: 204 });
+  }
+
+  if (mapped === "no-answer" && call.direction === "outbound") {
+    await transitionCall(env.DB, call.twilio_call_sid, ["ringing"], "no-answer", {
+      updatedAt: now,
+      endedAt: now,
+    });
   }
 
   return new Response(null, { status: 204 });
@@ -269,6 +469,9 @@ export async function handleRecording(
   const call = await getCallByTwilioSid(env.DB, callSid);
   if (!call) {
     console.error(JSON.stringify({ message: "recording for unknown call", callSid }));
+    return new Response(null, { status: 204 });
+  }
+  if (call.status !== "no-answer" && call.status !== "voicemail") {
     return new Response(null, { status: 204 });
   }
 
@@ -306,6 +509,16 @@ export async function handleRecording(
   const voicemailId = crypto.randomUUID();
   const createdAt = nowIso();
 
+  if (call.status === "no-answer") {
+    const claimed = await markCallVoicemail(env.DB, call.twilio_call_sid, createdAt);
+    if (!claimed) {
+      const current = await getCallByTwilioSid(env.DB, call.twilio_call_sid);
+      if (current?.status !== "voicemail") {
+        return new Response(null, { status: 204 });
+      }
+    }
+  }
+
   await insertVoicemail(env.DB, {
     id: voicemailId,
     call_id: call.id,
@@ -313,7 +526,6 @@ export async function handleRecording(
     duration_sec: Number.isFinite(durationSec) ? durationSec : null,
     created_at: createdAt,
   });
-  await markCallVoicemail(env.DB, call.twilio_call_sid, createdAt);
 
   ctx.waitUntil(
     notifyAll(env, {

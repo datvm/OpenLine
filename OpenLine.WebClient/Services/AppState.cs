@@ -46,6 +46,7 @@ public sealed class AppState : IAsyncDisposable
     public bool VoiceNeedsGesture { get; private set; } = true;
     public bool PushEnabled { get; private set; }
     public string? ActionError { get; private set; }
+    public string? ActionNotice { get; private set; }
 
     public bool ApiUnreachable => _api.Unreachable;
     public string? ApiError => _api.LastError;
@@ -77,6 +78,8 @@ public sealed class AppState : IAsyncDisposable
         Calls.FirstOrDefault(c =>
             string.Equals(c.Status, "ringing", StringComparison.OrdinalIgnoreCase)
             || string.Equals(c.Status, "queued", StringComparison.OrdinalIgnoreCase));
+
+    public bool ShowIncoming => Voice.IsIncoming && IncomingStillClaimable();
 
     public IReadOnlyList<MessageDto> MessagesFor(string conversationId) =>
         _messages.Values
@@ -113,17 +116,14 @@ public sealed class AppState : IAsyncDisposable
             return;
         }
 
-        if (Voice.IsRegistered)
-        {
-            VoiceNeedsGesture = false;
-            Notify();
-            return;
-        }
-
         try
         {
-            await Voice.RegisterAsync();
+            if (!Voice.IsRegistered)
+                await Voice.RegisterAsync();
+
             VoiceNeedsGesture = false;
+            await PutVoiceActiveAsync(true);
+            BindVoicePresenceWatch();
             Notify();
         }
         catch (Exception ex)
@@ -135,13 +135,140 @@ public sealed class AppState : IAsyncDisposable
 
     public async Task AcceptIncomingAsync()
     {
-        await EnsureVoiceRegisteredAsync();
-        await Voice.AcceptAsync();
+        ActionError = null;
+        ActionNotice = null;
+        try
+        {
+            var sid = IncomingParentSid();
+            if (string.IsNullOrEmpty(sid))
+            {
+                ActionError = "Could not answer: missing call id.";
+                Notify();
+                return;
+            }
+
+            await EnsureVoiceRegisteredAsync();
+            if (!Voice.IsRegistered)
+                return;
+
+            var result = await _api.AnswerCallAsync(sid);
+            ApplyCallAction(result);
+            if (result.Conflict)
+            {
+                await IgnoreIncomingQuietlyAsync();
+                Notify();
+                return;
+            }
+
+            if (!result.Succeeded)
+            {
+                ActionError = result.Error ?? "Could not answer.";
+                Notify();
+                return;
+            }
+
+            await Voice.AcceptAsync();
+        }
+        catch (Exception ex)
+        {
+            ActionError = ex.Message;
+            Notify();
+        }
     }
 
-    public Task DeclineIncomingAsync() => Voice.RejectAsync();
+    public async Task EndIncomingCallAsync()
+    {
+        ActionError = null;
+        ActionNotice = null;
+        try
+        {
+            var sid = IncomingParentSid();
+            if (string.IsNullOrEmpty(sid))
+            {
+                ActionError = "Could not end call: missing call id.";
+                Notify();
+                return;
+            }
 
-    public Task HangupAsync() => Voice.HangupAsync();
+            var result = await _api.HangupCallAsync(sid);
+            ApplyCallAction(result);
+            if (result.Conflict)
+            {
+                await IgnoreIncomingQuietlyAsync();
+                Notify();
+                return;
+            }
+
+            if (!result.Succeeded)
+            {
+                ActionError = result.Error ?? "Could not end call.";
+                Notify();
+                return;
+            }
+
+            await IgnoreIncomingQuietlyAsync();
+            Notify();
+        }
+        catch (Exception ex)
+        {
+            ActionError = ex.Message;
+            Notify();
+        }
+    }
+
+    public async Task SendIncomingToVoicemailAsync()
+    {
+        ActionError = null;
+        ActionNotice = null;
+        try
+        {
+            var sid = IncomingParentSid();
+            if (string.IsNullOrEmpty(sid))
+            {
+                ActionError = "Could not send to voicemail: missing call id.";
+                Notify();
+                return;
+            }
+
+            var result = await _api.SendCallToVoicemailAsync(sid);
+            ApplyCallAction(result);
+            if (result.Conflict)
+            {
+                await IgnoreIncomingQuietlyAsync();
+                Notify();
+                return;
+            }
+
+            if (!result.Succeeded)
+            {
+                ActionError = result.Error ?? "Could not send to voicemail.";
+                Notify();
+                return;
+            }
+
+            ActionNotice = "Sending to voicemail…";
+            await IgnoreIncomingQuietlyAsync();
+            Notify();
+        }
+        catch (Exception ex)
+        {
+            ActionError = ex.Message;
+            Notify();
+        }
+    }
+
+    public async Task HangupAsync()
+    {
+        try
+        {
+            await Voice.HangupAsync();
+        }
+        catch (Exception ex)
+        {
+            ActionError = ex.Message;
+            Notify();
+        }
+    }
 
     public Task SetMutedAsync(bool muted) => Voice.MuteAsync(muted);
 
@@ -338,6 +465,8 @@ public sealed class AppState : IAsyncDisposable
             if (sync is not null)
                 MergeSync(sync);
 
+            BindVoicePresenceWatch();
+
             var conversations = await _api.GetConversationsAsync(ct);
             if (conversations?.Conversations is { } list)
                 MergeConversations(list);
@@ -354,6 +483,7 @@ public sealed class AppState : IAsyncDisposable
     {
         _ = TokenRefreshLoopAsync(ct);
         _ = CallTimerLoopAsync(ct);
+        _ = VoiceHeartbeatLoopAsync(ct);
 
         using var timer = new PeriodicTimer(TimeSpan.FromSeconds(2.5));
         try
@@ -433,12 +563,45 @@ public sealed class AppState : IAsyncDisposable
         }
     }
 
-    private async void OnVisibilityChanged(bool visible)
+    private async Task VoiceHeartbeatLoopAsync(CancellationToken ct)
     {
-        if (!visible)
-            return;
+        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(20));
         try
         {
+            while (await timer.WaitForNextTickAsync(ct))
+            {
+                if (!Voice.IsRegistered || string.IsNullOrEmpty(ClientId) || !_visibility.IsVisible)
+                    continue;
+                await PutVoiceActiveAsync(true);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // shutting down
+        }
+    }
+
+    private async void OnVisibilityChanged(bool visible)
+    {
+        try
+        {
+            if (!visible)
+            {
+                await PutVoiceActiveAsync(false);
+                if (Voice.IsRegistered
+                    && !Voice.IsIncoming
+                    && !Voice.IsConnected
+                    && !Voice.IsCalling)
+                {
+                    await Voice.UnregisterAsync();
+                }
+
+                return;
+            }
+
+            if (Voice.IsInitialized && !VoiceNeedsGesture)
+                await EnsureVoiceRegisteredAsync();
+
             if (!_bootstrapped)
                 await TryBootstrapAsync(_cts.Token);
             else
@@ -479,6 +642,8 @@ public sealed class AppState : IAsyncDisposable
             if (!string.IsNullOrEmpty(call.Id))
                 _calls[call.Id] = call;
         }
+
+        DropIncomingIfHandled();
     }
 
     private void MergeVoicemails(IEnumerable<VoicemailDto> voicemails)
@@ -510,14 +675,140 @@ public sealed class AppState : IAsyncDisposable
         string.Equals(status, "in-progress", StringComparison.OrdinalIgnoreCase)
         || string.Equals(status, "answered", StringComparison.OrdinalIgnoreCase);
 
+    private bool IncomingStillClaimable()
+    {
+        var call = IncomingSyncedCall();
+        if (call is null)
+            return true;
+
+        if (string.Equals(call.Status, "ringing", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(call.Status, "queued", StringComparison.OrdinalIgnoreCase))
+            return true;
+
+        if (string.Equals(call.Status, "in-progress", StringComparison.OrdinalIgnoreCase)
+            && string.Equals(call.AnsweredByIdentity, ClientIdentity, StringComparison.Ordinal))
+            return true;
+
+        return false;
+    }
+
+    private CallDto? IncomingSyncedCall()
+    {
+        var sid = IncomingParentSid();
+        if (!string.IsNullOrEmpty(sid))
+        {
+            var match = Calls.FirstOrDefault(c =>
+                string.Equals(c.TwilioCallSid, sid, StringComparison.Ordinal));
+            if (match is not null)
+                return match;
+        }
+
+        return RingingCall;
+    }
+
+    private string? IncomingParentSid() =>
+        !string.IsNullOrEmpty(Voice.IncomingParentCallSid)
+            ? Voice.IncomingParentCallSid
+            : RingingCall?.TwilioCallSid;
+
+    private void ApplyCallAction(CallActionResult result)
+    {
+        if (result.Call is not null)
+            MergeCalls([result.Call]);
+
+        if (result.Conflict)
+            ActionError = FormatConflict(result.ConflictInfo, result.Call ?? IncomingSyncedCall());
+    }
+
+    private static string FormatConflict(CallActionConflictDto? info, CallDto? call)
+    {
+        var who = info?.AnsweredByEmail
+            ?? info?.AnsweredByIdentity
+            ?? call?.AnsweredByEmail
+            ?? call?.AnsweredByIdentity;
+        var status = info?.Status ?? call?.Status;
+
+        if (!string.IsNullOrEmpty(who))
+            return $"Already handled by {who}.";
+        if (!string.IsNullOrWhiteSpace(info?.Error))
+            return info.Error;
+        if (string.Equals(status, "voicemail", StringComparison.OrdinalIgnoreCase))
+            return "Call was sent to voicemail.";
+        if (string.Equals(status, "canceled", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(status, "cancelled", StringComparison.OrdinalIgnoreCase))
+            return "Call was ended.";
+        return "This call was already handled.";
+    }
+
+    private void DropIncomingIfHandled()
+    {
+        if (!Voice.IsIncoming || IncomingStillClaimable())
+            return;
+
+        var call = IncomingSyncedCall();
+        if (call is not null
+            && !string.Equals(call.AnsweredByIdentity, ClientIdentity, StringComparison.Ordinal))
+        {
+            ActionError ??= FormatConflict(null, call);
+        }
+
+        _ = IgnoreIncomingQuietlyAsync();
+    }
+
+    private async Task IgnoreIncomingQuietlyAsync()
+    {
+        try
+        {
+            await Voice.IgnoreAsync();
+        }
+        catch
+        {
+            // ignore
+        }
+    }
+
+    private async Task PutVoiceActiveAsync(bool active)
+    {
+        if (string.IsNullOrEmpty(ClientId))
+            return;
+
+        try
+        {
+            await _api.PutVoiceActiveAsync(ClientId, active, _cts.Token);
+        }
+        catch
+        {
+            // Presence is best-effort.
+        }
+    }
+
+    private void BindVoicePresenceWatch()
+    {
+        if (string.IsNullOrEmpty(ClientId) || string.IsNullOrEmpty(ClientIdentity))
+            return;
+
+        var url = $"{_api.BaseUrl}api/clients/{Uri.EscapeDataString(ClientId)}/voice-active";
+        _ = _js.InvokeVoidAsync("openLineApp.watchVoicePresence", url, ClientIdentity);
+    }
+
     private void Notify() => Changed?.Invoke();
 
     public async ValueTask DisposeAsync()
     {
-        _cts.Cancel();
         _visibility.Changed -= OnVisibilityChanged;
         _api.StatusChanged -= Notify;
         Voice.Changed -= Notify;
+        try
+        {
+            if (!string.IsNullOrEmpty(ClientId))
+                await _api.PutVoiceActiveAsync(ClientId, false);
+        }
+        catch
+        {
+            // ignore
+        }
+
+        _cts.Cancel();
         await Voice.DestroyAsync();
         _cts.Dispose();
     }

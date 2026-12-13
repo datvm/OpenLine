@@ -79,6 +79,32 @@ public sealed record CallDto(
 
 public sealed record CallsResponse(IReadOnlyList<CallDto>? Calls);
 
+public sealed record VoiceActiveRequest(bool Active);
+
+public sealed record CallEnvelopeDto(CallDto? Call);
+
+public sealed record CallActionConflictDto(
+    string? Error,
+    string? Status,
+    string? AnsweredByEmail,
+    string? AnsweredByIdentity);
+
+public sealed class CallActionResult
+{
+    public bool Succeeded { get; init; }
+    public bool Conflict { get; init; }
+    public CallDto? Call { get; init; }
+    public CallActionConflictDto? ConflictInfo { get; init; }
+    public string? Error { get; init; }
+
+    public static CallActionResult Ok(CallDto? call) => new() { Succeeded = true, Call = call };
+
+    public static CallActionResult Lost(CallActionConflictDto? info) =>
+        new() { Conflict = true, ConflictInfo = info, Error = info?.Error };
+
+    public static CallActionResult Fail(string error) => new() { Error = error };
+}
+
 public sealed record VoicemailDto(
     string Id,
     string? CallId,

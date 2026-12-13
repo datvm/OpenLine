@@ -1,0 +1,191 @@
+import {
+  claimRingingCall,
+  getCallByTwilioSid,
+  getClientByIdentity,
+  nowIso,
+  toCall,
+  transitionCall,
+  type CallRow,
+  type ClientRow,
+} from "./db";
+import { hangupTwilioCall, originOf, redirectCallToVoicemail, VOICEMAIL_PROMPT } from "./twilio";
+
+export type CallActionBody = {
+  status: number;
+  body: unknown;
+};
+
+export type ActingClient = {
+  ok: true;
+  client: ClientRow;
+};
+
+export async function requireActingClient(
+  request: Request,
+  env: Env,
+  userEmail: string,
+): Promise<ActingClient | CallActionBody> {
+  const identity = request.headers.get("X-OpenLine-Client")?.trim() ?? "";
+  if (!identity) {
+    return { status: 400, body: { error: "X-OpenLine-Client is required" } };
+  }
+  const client = await getClientByIdentity(env.DB, identity);
+  if (!client || client.revoked_at) {
+    return { status: 403, body: { error: "Unknown or revoked client" } };
+  }
+  if (client.user_email !== userEmail) {
+    return { status: 403, body: { error: "Forbidden" } };
+  }
+  return { ok: true, client };
+}
+
+function okCall(call: CallRow): CallActionBody {
+  return { status: 200, body: { call: toCall(call) } };
+}
+
+function notFound(): CallActionBody {
+  return { status: 404, body: { error: "Not found" } };
+}
+
+function conflict(call: CallRow, error: string): CallActionBody {
+  return {
+    status: 409,
+    body: {
+      error,
+      status: call.status,
+      answeredByEmail: call.answered_by_email,
+      answeredByIdentity: call.answered_by_identity,
+    },
+  };
+}
+
+function claimedRow(
+  call: CallRow,
+  patch: Partial<Pick<CallRow, "status" | "answered_by_email" | "answered_by_identity" | "ended_at" | "updated_at">>,
+): CallRow {
+  return { ...call, ...patch };
+}
+
+/** First writer wins: ringing → in-progress. Client must accept() only after 200. */
+export async function answerCall(env: Env, sid: string, actor: ClientRow): Promise<CallActionBody> {
+  const call = await getCallByTwilioSid(env.DB, sid);
+  if (!call) {
+    return notFound();
+  }
+
+  if (call.status === "in-progress" && call.answered_by_identity === actor.identity) {
+    return okCall(call);
+  }
+
+  if (call.status !== "ringing") {
+    return conflict(call, "Call is no longer ringing.");
+  }
+
+  const now = nowIso();
+  const claimed = await claimRingingCall(env.DB, call.twilio_call_sid, actor.user_email, actor.identity, now);
+  if (!claimed) {
+    const current = (await getCallByTwilioSid(env.DB, sid)) ?? call;
+    return conflict(current, "Call was already handled.");
+  }
+
+  const updated = await getCallByTwilioSid(env.DB, sid);
+  return okCall(
+    updated ??
+      claimedRow(call, {
+        status: "in-progress",
+        answered_by_email: actor.user_email,
+        answered_by_identity: actor.identity,
+        updated_at: now,
+      }),
+  );
+}
+
+export async function hangupCall(env: Env, sid: string, actor: ClientRow): Promise<CallActionBody> {
+  const call = await getCallByTwilioSid(env.DB, sid);
+  if (!call) {
+    return notFound();
+  }
+
+  const now = nowIso();
+
+  if (call.status === "ringing") {
+    const claimed = await transitionCall(env.DB, call.twilio_call_sid, ["ringing"], "canceled", {
+      updatedAt: now,
+      endedAt: now,
+      answeredByEmail: actor.user_email,
+      answeredByIdentity: actor.identity,
+    });
+    if (!claimed) {
+      const current = (await getCallByTwilioSid(env.DB, sid)) ?? call;
+      return conflict(current, "Call was already handled.");
+    }
+    await hangupTwilioCall(env, call.twilio_call_sid);
+    const updated = await getCallByTwilioSid(env.DB, sid);
+    return okCall(
+      updated ??
+        claimedRow(call, {
+          status: "canceled",
+          answered_by_email: actor.user_email,
+          answered_by_identity: actor.identity,
+          ended_at: now,
+          updated_at: now,
+        }),
+    );
+  }
+
+  if (call.status === "in-progress") {
+    if (call.answered_by_identity !== actor.identity) {
+      return conflict(call, "Only the answering device can hang up this call.");
+    }
+    await hangupTwilioCall(env, call.twilio_call_sid);
+    return okCall(call);
+  }
+
+  return conflict(call, "Call cannot be hung up.");
+}
+
+export async function sendCallToVoicemail(
+  env: Env,
+  request: Request,
+  sid: string,
+  actor: ClientRow,
+): Promise<CallActionBody> {
+  const call = await getCallByTwilioSid(env.DB, sid);
+  if (!call) {
+    return notFound();
+  }
+
+  if (call.status !== "ringing") {
+    const error =
+      call.status === "in-progress"
+        ? "Cannot send an in-progress call to voicemail."
+        : "Call is no longer ringing.";
+    return conflict(call, error);
+  }
+
+  const now = nowIso();
+  const claimed = await transitionCall(env.DB, call.twilio_call_sid, ["ringing"], "voicemail", {
+    updatedAt: now,
+    answeredByEmail: actor.user_email,
+    answeredByIdentity: actor.identity,
+  });
+  if (!claimed) {
+    const current = (await getCallByTwilioSid(env.DB, sid)) ?? call;
+    return conflict(current, "Call was already handled.");
+  }
+
+  await redirectCallToVoicemail(env, call.twilio_call_sid, originOf(request), VOICEMAIL_PROMPT);
+
+  const updated = await getCallByTwilioSid(env.DB, sid);
+  return okCall(
+    updated ??
+      claimedRow(call, {
+        status: "voicemail",
+        answered_by_email: actor.user_email,
+        answered_by_identity: actor.identity,
+        updated_at: now,
+      }),
+  );
+}
+
+// Future: POST /api/calls/:sid/bot — claim ringing → bot, then Gemini. Not implemented.

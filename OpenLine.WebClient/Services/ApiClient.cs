@@ -88,6 +88,22 @@ public sealed class ApiClient
     public Task<CallsResponse?> GetCallsAsync(CancellationToken ct = default) =>
         SendAsync<CallsResponse>(HttpMethod.Get, "api/calls", ct: ct);
 
+    public Task PutVoiceActiveAsync(string clientId, bool active, CancellationToken ct = default) =>
+        SendAsync<object>(
+            HttpMethod.Put,
+            $"api/clients/{Uri.EscapeDataString(clientId)}/voice-active",
+            new VoiceActiveRequest(active),
+            ct: ct);
+
+    public Task<CallActionResult> AnswerCallAsync(string sid, CancellationToken ct = default) =>
+        PostCallActionAsync($"api/calls/{Uri.EscapeDataString(sid)}/answer", ct);
+
+    public Task<CallActionResult> HangupCallAsync(string sid, CancellationToken ct = default) =>
+        PostCallActionAsync($"api/calls/{Uri.EscapeDataString(sid)}/hangup", ct);
+
+    public Task<CallActionResult> SendCallToVoicemailAsync(string sid, CancellationToken ct = default) =>
+        PostCallActionAsync($"api/calls/{Uri.EscapeDataString(sid)}/voicemail", ct);
+
     public Task<VoiceTokenDto?> GetVoiceTokenAsync(string identity, CancellationToken ct = default) =>
         SendAsync<VoiceTokenDto>(
             HttpMethod.Get,
@@ -99,6 +115,82 @@ public sealed class ApiClient
 
     public Task<VapidDto?> GetVapidAsync(CancellationToken ct = default) =>
         SendAsync<VapidDto>(HttpMethod.Get, "api/push/vapid", ct: ct);
+
+    private async Task<CallActionResult> PostCallActionAsync(string url, CancellationToken ct)
+    {
+        var request = new HttpRequestMessage(HttpMethod.Post, url);
+        request.SetBrowserRequestCredentials(BrowserRequestCredentials.Include);
+        request.SetBrowserRequestCache(BrowserRequestCache.NoStore);
+
+        if (!string.IsNullOrEmpty(ClientIdentity)
+            && !request.Headers.Contains("X-OpenLine-Client"))
+        {
+            request.Headers.TryAddWithoutValidation("X-OpenLine-Client", ClientIdentity);
+        }
+
+        try
+        {
+            using var response = await _http.SendAsync(request, ct);
+            var text = await response.Content.ReadAsStringAsync(ct);
+
+            if (response.IsSuccessStatusCode)
+            {
+                if (Unreachable)
+                {
+                    Unreachable = false;
+                    LastError = null;
+                    StatusChanged?.Invoke();
+                }
+
+                var envelope = string.IsNullOrWhiteSpace(text)
+                    ? null
+                    : JsonSerializer.Deserialize<CallEnvelopeDto>(text, Json);
+                return CallActionResult.Ok(envelope?.Call);
+            }
+
+            if (response.StatusCode == HttpStatusCode.Conflict)
+            {
+                var conflict = string.IsNullOrWhiteSpace(text)
+                    ? null
+                    : JsonSerializer.Deserialize<CallActionConflictDto>(text, Json);
+                return CallActionResult.Lost(conflict);
+            }
+
+            if ((int)response.StatusCode >= 500)
+                SetUnreachable();
+
+            return CallActionResult.Fail(TryReadError(text) ?? $"Request failed ({(int)response.StatusCode}).");
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or JsonException)
+        {
+            SetUnreachable();
+            return CallActionResult.Fail("API unreachable");
+        }
+        catch
+        {
+            SetUnreachable();
+            return CallActionResult.Fail("API unreachable");
+        }
+    }
+
+    private static string? TryReadError(string text)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(text);
+            if (doc.RootElement.TryGetProperty("error", out var error)
+                && error.ValueKind == JsonValueKind.String)
+            {
+                return error.GetString();
+            }
+        }
+        catch
+        {
+            // ignore
+        }
+
+        return null;
+    }
 
     private Task<T?> SendAsync<T>(
         HttpMethod method,
