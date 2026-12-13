@@ -78,7 +78,10 @@ After changing bindings or `.dev.vars` keys:
 ```bash
 npx wrangler types
 npm run typecheck
+npm test
 ```
+
+`npm test` needs Node 22.13 or newer because the suite uses `node:sqlite`. Node prints an experimental SQLite warning on each run. `npm run typecheck` also checks `test/` via `tsconfig.test.json`.
 
 ## 4. Cloudflare Access
 
