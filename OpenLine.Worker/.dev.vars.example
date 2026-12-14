@@ -11,3 +11,8 @@ VAPID_PRIVATE_KEY=
 VAPID_SUBJECT=mailto:you@example.com
 # Google AI Studio key. Text only — Twilio ConversationRelay does STT and TTS.
 GEMINI_API_KEY=
+# Optional household Access service token (not an email name). After passkey login the
+# Android app stores these so Cloudflare Access still in front of /api can let the
+# phone through. Skip if you Bypass /api* and the Worker checks the app token itself.
+ACCESS_CLIENT_ID=
+ACCESS_CLIENT_SECRET=

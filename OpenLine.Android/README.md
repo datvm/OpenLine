@@ -4,14 +4,21 @@ Native household phone for the same Worker API as the web app. Audio uses the Tw
 
 ## Sign in
 
-There is no app password. Create a Cloudflare Access service token and allow it on the OpenLine Access application. In the app, set:
+There is no app password. Household members type **only** the OpenLine address (the Worker/API base URL), then sign in with a Cloudflare Access **passkey** in the browser.
 
-- API base URL: `https://your-worker.workers.dev` or `https://your-domain.example`
-- Access client ID and secret
+1. Open the app. Enter the address you were given, for example `https://openline.lukevo.com`.
+2. Tap **Sign in with passkey**. A browser tab opens on `/login/app`.
+3. Cloudflare Access asks for your passkey (household email). After that, the Worker mints a long-lived app token and returns to the app (`openline://auth`).
+4. The app stores that token and uses `Authorization: Bearer` on `/api` (including background poll/ring). It does **not** keep you signed in with the short-lived Access cookie from the tab.
 
-The app sends `CF-Access-Client-Id` and `CF-Access-Client-Secret` on every `/api` request, plus `X-OpenLine-Client` after it registers with `POST /api/clients`.
+The Worker maps the Access email to the same household user as the web app. You should not paste Access service tokens.
 
-Name the service token with the household member's email (`luke@example.com`). Access service-token JWTs usually have no email claim, so the Worker maps `common_name` to that user. Any other token name becomes a stable synthetic user that still shares the household line.
+The operator still has to let `/api` through after that tab closes. Either:
+
+- Put one household Access service token on the Worker as `ACCESS_CLIENT_ID` / `ACCESS_CLIENT_SECRET` (name it something other than an email). The app receives those headers from the login redirect and sends them so Access in front of `/api` allows the phone. Identity still comes from the app token.
+- Or Bypass `/api*` like `/twilio*` and let the Worker check the app token itself. See [OpenLine.Worker/README.md](../OpenLine.Worker/README.md) (Android passkey login). Apply D1 migration `0006_app_tokens.sql`.
+
+A leftover service token already saved on a phone still works if Access remains on `/api`. That path is under **Use a service token instead** and is not the usual sign-in.
 
 ## Calls
 

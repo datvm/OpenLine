@@ -1,5 +1,7 @@
 import { createRemoteJWKSet, jwtVerify } from "jose";
-import { upsertUser, type UserRow } from "./db";
+import { findValidAppTokenByHash, sha256Hex, upsertUser, type UserRow } from "./db";
+
+export const APP_TOKEN_PREFIX = "oln_";
 
 export type AccessUser = {
   email: string;
@@ -54,6 +56,55 @@ function serviceTokenUser(record: Record<string, unknown> | null | undefined): A
   return { email: `${slug}@access-token.openline`, name: common };
 }
 
+export function bearerToken(request: Request): string | null {
+  const raw = request.headers.get("Authorization");
+  if (!raw) {
+    return null;
+  }
+  const match = raw.match(/^Bearer\s+(\S+)/i);
+  const value = match?.[1]?.trim() ?? "";
+  return value || null;
+}
+
+export function cookieValue(cookieHeader: string, name: string): string {
+  for (const part of cookieHeader.split(";")) {
+    const trimmed = part.trim();
+    const eq = trimmed.indexOf("=");
+    if (eq === -1) {
+      continue;
+    }
+    if (trimmed.slice(0, eq) !== name) {
+      continue;
+    }
+    let value = trimmed.slice(eq + 1);
+    if (value.startsWith('"') && value.endsWith('"') && value.length >= 2) {
+      value = value.slice(1, -1);
+    }
+    try {
+      return decodeURIComponent(value);
+    } catch {
+      return value;
+    }
+  }
+  return "";
+}
+
+export function accessJwtFromRequest(request: Request): string | null {
+  const header = request.headers.get("Cf-Access-Jwt-Assertion")?.trim();
+  if (header) {
+    return header;
+  }
+  const fromCookie = cookieValue(request.headers.get("Cookie") ?? "", "CF_Authorization");
+  if (fromCookie) {
+    return fromCookie;
+  }
+  const bearer = bearerToken(request);
+  if (bearer && !bearer.startsWith(APP_TOKEN_PREFIX) && bearer.includes(".")) {
+    return bearer;
+  }
+  return null;
+}
+
 async function identityFromAccess(ctx: ExecutionContext): Promise<AccessUser | null> {
   if (!ctx.access) {
     return null;
@@ -76,14 +127,14 @@ async function identityFromAccess(ctx: ExecutionContext): Promise<AccessUser | n
   }
 }
 
-async function identityFromJwt(request: Request, env: Env): Promise<AccessUser | null> {
+async function identityFromAccessJwt(request: Request, env: Env): Promise<AccessUser | null> {
   const aud = env.POLICY_AUD?.trim();
   const teamDomain = teamIssuer(env.TEAM_DOMAIN ?? "");
   if (!aud || !teamDomain) {
     return null;
   }
 
-  const token = request.headers.get("Cf-Access-Jwt-Assertion");
+  const token = accessJwtFromRequest(request);
   if (!token) {
     return null;
   }
@@ -111,12 +162,33 @@ async function identityFromJwt(request: Request, env: Env): Promise<AccessUser |
   }
 }
 
+async function identityFromAppToken(request: Request, env: Env): Promise<AccessUser | null> {
+  const token = bearerToken(request);
+  if (!token || !token.startsWith(APP_TOKEN_PREFIX)) {
+    return null;
+  }
+  const row = await findValidAppTokenByHash(env.DB, await sha256Hex(token));
+  if (!row) {
+    return null;
+  }
+  return { email: row.user_email, name: null };
+}
+
+/** Cloudflare Access identity only (passkey / JWT / cookie). Used to mint app tokens. */
+export async function authenticateAccess(
+  request: Request,
+  env: Env,
+  ctx: ExecutionContext,
+): Promise<AccessUser | null> {
+  return (await identityFromAccess(ctx)) ?? (await identityFromAccessJwt(request, env));
+}
+
 export async function authenticate(
   request: Request,
   env: Env,
   ctx: ExecutionContext,
 ): Promise<AccessUser | null> {
-  return (await identityFromAccess(ctx)) ?? (await identityFromJwt(request, env));
+  return (await identityFromAppToken(request, env)) ?? (await authenticateAccess(request, env, ctx));
 }
 
 export async function requireUser(

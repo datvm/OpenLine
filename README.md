@@ -1,6 +1,6 @@
 # OpenLine
 
-OpenLine is a self-hosted household phone: one Twilio number, shared SMS and call history, a web PWA, and optional Android. Multiple people and devices share a single line and inbox — receive and place calls, send SMS, and optionally let an AI assistant handle a call. It is generally runnable on Cloudflare Workers Free (D1 + R2; no Durable Objects). Cloudflare Access is login. The Worker coordinates Twilio; human call audio stays on the device.
+OpenLine is a self-hosted household phone: one Twilio number, shared SMS and call history, a web PWA, and optional Android. Multiple people and devices share a single line and inbox — receive and place calls, send SMS, and optionally let an AI assistant handle a call. It is generally runnable on Cloudflare Workers Free (D1 + R2; no Durable Objects). Cloudflare Access is login (passkeys on the web; Android types only the Worker URL, then Access passkey, then a Worker-issued app token). The Worker coordinates Twilio; human call audio stays on the device.
 
 Worker setup, secrets, Access, and Twilio webhooks: [OpenLine.Worker/README.md](OpenLine.Worker/README.md). Android: [OpenLine.Android/README.md](OpenLine.Android/README.md).
 

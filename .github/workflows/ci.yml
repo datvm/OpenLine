@@ -10,7 +10,7 @@ permissions:
 
 jobs:
   worker-typecheck:
-    name: Worker typecheck
+    name: Worker typecheck and tests
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -26,6 +26,7 @@ jobs:
           cache-dependency-path: OpenLine.Worker/package-lock.json
       - run: npm ci
       - run: npm run typecheck
+      - run: npm test
 
   blazor-publish:
     name: Blazor publish

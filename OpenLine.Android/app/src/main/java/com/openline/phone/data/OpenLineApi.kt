@@ -22,6 +22,8 @@ class OpenLineApi(
         .readTimeout(30, TimeUnit.SECONDS)
         .addInterceptor { chain ->
             val builder = chain.request().newBuilder().header("Accept", "application/json")
+            val token = session.appToken
+            if (token.isNotBlank()) builder.header("Authorization", "Bearer $token")
             val id = session.accessClientId
             val secret = session.accessClientSecret
             if (id.isNotBlank()) builder.header("CF-Access-Client-Id", id)
@@ -34,6 +36,10 @@ class OpenLineApi(
 
     var lastError: String? = null
         private set
+
+    fun logout() {
+        send("POST", "api/logout", null, Unit::class.java)
+    }
 
     fun getMe(): Me? = get("api/me", Me::class.java)
 
@@ -142,7 +148,7 @@ class OpenLineApi(
                     return gson.fromJson(text, type)
                 }
                 lastError = if (response.code == 401) {
-                    "Cloudflare Access rejected this service token."
+                    "Sign-in expired. Sign in with your passkey again."
                 } else {
                     readError(text) ?: "Request failed (${response.code})."
                 }

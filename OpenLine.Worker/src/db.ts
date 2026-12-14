@@ -9,6 +9,17 @@ export type UserRow = {
   created_at: string;
 };
 
+export type AppTokenRow = {
+  id: string;
+  user_email: string;
+  token_hash: string;
+  label: string | null;
+  created_at: string;
+  last_used_at: string | null;
+  expires_at: string;
+  revoked_at: string | null;
+};
+
 export type ClientRow = {
   id: string;
   user_email: string;
@@ -259,6 +270,50 @@ export function toVoicemail(
     createdAt: row.created_at,
     listenedAt: row.listened_at,
   };
+}
+
+export async function sha256Hex(value: string): Promise<string> {
+  const bytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
+  return [...new Uint8Array(bytes)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+export async function insertAppToken(
+  db: D1Database,
+  row: {
+    id: string;
+    user_email: string;
+    token_hash: string;
+    label: string | null;
+    created_at: string;
+    expires_at: string;
+  },
+): Promise<void> {
+  await db
+    .prepare(
+      `INSERT INTO app_tokens (id, user_email, token_hash, label, created_at, last_used_at, expires_at, revoked_at)
+       VALUES (?, ?, ?, ?, ?, NULL, ?, NULL)`,
+    )
+    .bind(row.id, row.user_email, row.token_hash, row.label, row.created_at, row.expires_at)
+    .run();
+}
+
+export async function findValidAppTokenByHash(db: D1Database, tokenHash: string): Promise<AppTokenRow | null> {
+  return db
+    .prepare(
+      `SELECT * FROM app_tokens
+       WHERE token_hash = ? AND revoked_at IS NULL AND expires_at > ?
+       LIMIT 1`,
+    )
+    .bind(tokenHash, nowIso())
+    .first<AppTokenRow>();
+}
+
+export async function revokeAppTokenByHash(db: D1Database, tokenHash: string, at: string): Promise<boolean> {
+  const result = await db
+    .prepare(`UPDATE app_tokens SET revoked_at = ? WHERE token_hash = ? AND revoked_at IS NULL`)
+    .bind(at, tokenHash)
+    .run();
+  return (result.meta.changes ?? 0) > 0;
 }
 
 export async function upsertUser(

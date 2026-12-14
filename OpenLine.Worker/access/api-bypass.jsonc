@@ -1,0 +1,32 @@
+// Optional Access application so Android can call /api with a Worker-issued
+// app token and without an Access service token. Wrangler cannot apply this.
+// Save it in the dashboard (Worker README, Android passkey login).
+// Login stays on /login/app (the OpenLine login app, not this bypass).
+// A PUT of the Access application replaces the whole app: keep both hostnames.
+// Do not copy this app's aud into wrangler.jsonc vars.POLICY_AUD.
+{
+	"name": "OpenLine API (app token)",
+	"type": "self_hosted",
+	"destinations": [
+		{
+			"type": "public",
+			"uri": "openline.lukevo.workers.dev/api*"
+		},
+		{
+			"type": "public",
+			"uri": "openline.lukevo.com/api*"
+		}
+	],
+	"policies": [
+		{
+			"precedence": 1,
+			"name": "Bypass OpenLine API",
+			"decision": "bypass",
+			"include": [
+				{
+					"everyone": {}
+				}
+			]
+		}
+	]
+}

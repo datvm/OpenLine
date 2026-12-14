@@ -18,6 +18,9 @@ interface __BaseEnv_Env {
 	VAPID_PRIVATE_KEY: string;
 	VAPID_SUBJECT: string;
 	GEMINI_API_KEY: string;
+	/** Optional household Access service token. Android receives it after passkey login so Access still in front of /api. */
+	ACCESS_CLIENT_ID?: string;
+	ACCESS_CLIENT_SECRET?: string;
 }
 declare namespace Cloudflare {
 	interface GlobalProps {

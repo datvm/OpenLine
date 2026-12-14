@@ -12,6 +12,10 @@ class SessionStore(context: Context) {
         get() = prefs.getString(KEY_BASE, DEFAULT_BASE)?.trimEnd('/')?.ifBlank { DEFAULT_BASE } ?: DEFAULT_BASE
         set(value) = edit { putString(KEY_BASE, value.trim().trimEnd('/').ifBlank { DEFAULT_BASE }) }
 
+    var appToken: String
+        get() = prefs.getString(KEY_APP_TOKEN, "") ?: ""
+        set(value) = edit { putString(KEY_APP_TOKEN, value.trim()) }
+
     var accessClientId: String
         get() = prefs.getString(KEY_ID, "") ?: ""
         set(value) = edit { putString(KEY_ID, value.trim()) }
@@ -19,6 +23,10 @@ class SessionStore(context: Context) {
     var accessClientSecret: String
         get() = prefs.getString(KEY_SECRET, "") ?: ""
         set(value) = edit { putString(KEY_SECRET, value.trim()) }
+
+    var pendingLoginState: String
+        get() = prefs.getString(KEY_PENDING_STATE, "") ?: ""
+        set(value) = edit { putString(KEY_PENDING_STATE, value) }
 
     var clientId: String?
         get() = prefs.getString(KEY_CLIENT_ID, null)
@@ -36,7 +44,8 @@ class SessionStore(context: Context) {
         get() = prefs.getBoolean(KEY_LISTENING, false)
         set(value) = edit { putBoolean(KEY_LISTENING, value) }
 
-    fun hasAccess(): Boolean = accessClientId.isNotBlank() && accessClientSecret.isNotBlank()
+    fun hasAccess(): Boolean =
+        appToken.isNotBlank() || (accessClientId.isNotBlank() && accessClientSecret.isNotBlank())
 
     fun saveAccess(baseUrl: String, clientIdHeader: String, clientSecret: String) {
         val previous = accessClientId
@@ -44,10 +53,37 @@ class SessionStore(context: Context) {
         apiBaseUrl = baseUrl
         accessClientId = clientIdHeader
         accessClientSecret = clientSecret
+        pendingLoginState = ""
         if (previous != accessClientId || previousBase != apiBaseUrl) {
             clearDevice()
             since = EPOCH
         }
+    }
+
+    fun savePasskeyLogin(baseUrl: String, token: String, accessId: String, accessSecret: String) {
+        val previousToken = appToken
+        val previousBase = apiBaseUrl
+        apiBaseUrl = baseUrl
+        appToken = token
+        pendingLoginState = ""
+        if (accessId.isNotBlank() && accessSecret.isNotBlank()) {
+            accessClientId = accessId
+            accessClientSecret = accessSecret
+        }
+        if (previousToken != appToken || previousBase != apiBaseUrl) {
+            clearDevice()
+            since = EPOCH
+        }
+    }
+
+    fun clearSession() {
+        appToken = ""
+        accessClientId = ""
+        accessClientSecret = ""
+        pendingLoginState = ""
+        listeningEnabled = false
+        since = EPOCH
+        clearDevice()
     }
 
     fun clearDevice() {
@@ -65,8 +101,10 @@ class SessionStore(context: Context) {
 
         private const val FILE = "openline.session"
         private const val KEY_BASE = "apiBaseUrl"
+        private const val KEY_APP_TOKEN = "appToken"
         private const val KEY_ID = "accessClientId"
         private const val KEY_SECRET = "accessClientSecret"
+        private const val KEY_PENDING_STATE = "pendingLoginState"
         private const val KEY_CLIENT_ID = "clientId"
         private const val KEY_IDENTITY = "clientIdentity"
         private const val KEY_SINCE = "since"

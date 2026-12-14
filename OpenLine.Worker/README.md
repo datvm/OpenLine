@@ -1,6 +1,6 @@
 # OpenLine Worker
 
-Cloudflare Worker backend for OpenLine. D1 is the call/message authority. Voicemail audio is stored in R2. There is no app-issued login — `/api/*` is gated by Cloudflare Access.
+Cloudflare Worker backend for OpenLine. D1 is the call/message authority. Voicemail audio is stored in R2. The web UI is gated by Cloudflare Access. After an Access passkey login, the Worker can mint a long-lived app token for the Android client so the phone does not rely on a short-lived `CF_Authorization` cookie.
 
 ## Prerequisites
 
@@ -54,6 +54,10 @@ npx wrangler secret put VAPID_PUBLIC_KEY
 npx wrangler secret put VAPID_PRIVATE_KEY
 npx wrangler secret put VAPID_SUBJECT
 npx wrangler secret put GEMINI_API_KEY
+# Optional: household Access service token so Android passkey login can call /api
+# while Access still protects it. See Android passkey login below.
+npx wrangler secret put ACCESS_CLIENT_ID
+npx wrangler secret put ACCESS_CLIENT_SECRET
 ```
 
 | Secret | Notes |
@@ -68,6 +72,7 @@ npx wrangler secret put GEMINI_API_KEY
 | `VAPID_PRIVATE_KEY` | URL-safe base64 32-byte private scalar (`d`) |
 | `VAPID_SUBJECT` | `mailto:you@example.com` |
 | `GEMINI_API_KEY` | Google AI Studio key. Text replies only. Twilio speaks and listens. |
+| `ACCESS_CLIENT_ID` / `ACCESS_CLIENT_SECRET` | Optional. One household Access **service token** (do not name it with an email). After passkey login the Android app stores these so Access in front of `/api` lets the phone through. The Worker-issued app token is still the household user. Skip both if you Bypass `/api*` (Android passkey section). |
 
 Generate VAPID keys (any Web Push VAPID generator is fine), for example:
 
@@ -100,7 +105,27 @@ Create two Access applications on your team (`https://<your-team>.cloudflareacce
 
 Set `vars.POLICY_AUD` in `wrangler.jsonc` to the **OpenLine** (login) application's audience. Do not copy the bypass application's audience into `POLICY_AUD`. Set `TEAM_DOMAIN` to `https://<your-team>.cloudflareaccess.com`.
 
-The Worker prefers `ctx.access.getIdentity()` for the signed-in email and upserts `users` on first seen. If `ctx.access` is unavailable, it validates `Cf-Access-Jwt-Assertion` with `POLICY_AUD` and `TEAM_DOMAIN`. `/twilio/*` never calls that check. `wrangler.jsonc` includes `access.dev` so `wrangler dev` simulates `dev@localhost`. Remove that block to test unauthenticated 401s.
+The Worker prefers a Worker-issued Android app token (`Authorization: Bearer oln_…`) when present, then `ctx.access.getIdentity()` for the signed-in email, then `Cf-Access-Jwt-Assertion` or the `CF_Authorization` cookie, verified with `POLICY_AUD` and `TEAM_DOMAIN`. Users upsert on first seen. `/twilio/*` never calls that check. `wrangler.jsonc` includes `access.dev` so `wrangler dev` simulates `dev@localhost`. Remove that block to test unauthenticated 401s.
+
+### Android passkey login
+
+Household members should not paste Access service tokens into the phone. They type only the Worker/API base URL. The app opens `/login/app` in a Custom Tab (Cloudflare Access passkey), then the Worker mints a long-lived app token and redirects to `openline://auth`. That token is what `/api` and the phone's background poll use.
+
+`/login/app` must stay on the **OpenLine** (login) Access application. `/api/app-login` is the same handler (useful before the `/login*` Worker route exists).
+
+Pick **one** way for later `/api` calls to get past Access. Prefer A if you already use Access service tokens:
+
+**A. Keep Access on `/api` (recommended if `/api` must stay closed at the edge)**
+
+1. Create one Access service token. Name it `OpenLine Android` or similar — **not** an email (so it does not steal a household user). Allow it on the OpenLine Access application.
+2. Store it on the Worker: `npx wrangler secret put ACCESS_CLIENT_ID` and `npx wrangler secret put ACCESS_CLIENT_SECRET` (same names in `.dev.vars` locally).
+3. After passkey login the Worker includes those values in the `openline://auth` redirect. The app sends `CF-Access-Client-Id` / `CF-Access-Client-Secret` so Access lets `/api` through, and `Authorization: Bearer oln_…` so the Worker maps the passkey email.
+
+**B. Bypass `/api*` (no service token on the phone)**
+
+Add a Bypass application for `your-domain.example/api*` and `your-worker.workers.dev/api*` (Everyone), the same idea as `/twilio*`. Shape: [`access/api-bypass.jsonc`](access/api-bypass.jsonc). Do not put Bypass on `/login*`. The Worker then authenticates `/api` itself: app token, Access JWT header, or `CF_Authorization` cookie (so the browser UI keeps working). `curl -sI https://your-domain.example/api/me` should be `401` from the Worker, not a `302` to Access. `curl -sI https://your-domain.example/login/app` should still `302` to your Access team domain.
+
+Apply migration `0006_app_tokens.sql` before using this (`npx wrangler d1 migrations apply openline --remote`). A leftover pasted service token in the Android app still works if Access remains on `/api` (path A). Path B conflicts with that edge check; use passkey login instead.
 
 ### Bypass `/twilio*` on your custom domain
 
@@ -127,11 +152,11 @@ curl -sI -X POST https://your-domain.example/twilio/voice/incoming
 # Method check. Expect 405 and Allow: POST.
 curl -sI https://your-domain.example/twilio/voice/incoming
 
-# Login app still covers the API. Expect 302 to your Access team domain.
+# Login app still covers the API unless you chose Android path B. Expect 302 to your Access team domain.
 curl -sI https://your-domain.example/api/me
 ```
 
-Pass: the POST status is `403` and the response has no `Location` header (the Worker rejected the missing Twilio signature). GET is `405` with `Allow: POST`. `/api/me` is still `302`. Then switch the four Twilio console URLs in section 8. Child callbacks (`/twilio/voice/dial-complete`, `/twilio/voice/status`, `/twilio/voice/recording`) are built from the request host, so they follow whichever host received the webhook.
+Pass: the POST status is `403` and the response has no `Location` header (the Worker rejected the missing Twilio signature). GET is `405` with `Allow: POST`. `/api/me` is still `302` (or `401` from the Worker if you Bypass `/api*` for Android path B). Then switch the four Twilio console URLs in section 8. Child callbacks (`/twilio/voice/dial-complete`, `/twilio/voice/status`, `/twilio/voice/recording`) are built from the request host, so they follow whichever host received the webhook.
 
 ### Household login
 
@@ -249,7 +274,7 @@ Secrets (production Worker). Confirm names before cutover. Run `secret put` only
 npx wrangler secret list
 ```
 
-Required names: `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_API_KEY`, `TWILIO_API_SECRET`, `TWILIO_TWIML_APP_SID`, `TWILIO_PHONE_NUMBER`, `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT`, `GEMINI_API_KEY`. Optional: `TWILIO_PUSH_CREDENTIAL_SID` (Android FCM).
+Required names: `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_API_KEY`, `TWILIO_API_SECRET`, `TWILIO_TWIML_APP_SID`, `TWILIO_PHONE_NUMBER`, `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT`, `GEMINI_API_KEY`. Optional: `TWILIO_PUSH_CREDENTIAL_SID` (Android FCM), `ACCESS_CLIENT_ID` / `ACCESS_CLIENT_SECRET` (Android passkey while Access still protects `/api`).
 
 Ship Worker + UI:
 
@@ -274,10 +299,12 @@ After POST `https://your-domain.example/twilio/voice/incoming` returns `403` fro
 
 Confirm `observability.enabled` and `observability.traces.enabled` remain `true` in `wrangler.jsonc` (already set).
 
-## API (JSON, Access required)
+## API (JSON, Access or app token)
 
 | Method | Path | Notes |
 | --- | --- | --- |
+| GET | `/login/app` | Access passkey login for Android. Mints a long-lived app token and redirects to `openline://auth`. Same handler as `/api/app-login`. |
+| POST | `/api/logout` | Revokes the `Authorization: Bearer` app token (no-op for cookie/service-token sessions) |
 | GET/PUT | `/api/me` | Profile + `agentPrompt` + notify / DND / ring timeout / household `holdMusicUrl` |
 | POST/GET | `/api/clients` | Register / list household clients |
 | DELETE | `/api/clients/:id` | Revoke (`revoked_at`) |
