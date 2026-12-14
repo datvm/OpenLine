@@ -4,6 +4,7 @@ import {
   claimRingingCall,
   getCallByTwilioSid,
   getClientByIdentity,
+  getVoicemailByR2Key,
   insertCall,
   markCallVoicemail,
   transitionCall,
@@ -15,6 +16,7 @@ import {
   handleDialComplete,
   handleIncomingVoice,
   handleOutboundVoice,
+  handleRecording,
   handleVoiceStatus,
   parkCallerTwiml,
   voicemailTwimlXml,
@@ -623,5 +625,124 @@ describe("dial-complete and sibling client legs", () => {
     expect(finished?.status).toBe("completed");
     expect(finished?.duration_sec).toBe(15);
     expect(finished?.answered_by_identity).toBe("alice_phone");
+  });
+});
+
+function isReadableStream(value: unknown): value is ReadableStream {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    typeof (value as ReadableStream).getReader === "function" &&
+    !ArrayBuffer.isView(value)
+  );
+}
+
+function memoryR2(): {
+  bucket: R2Bucket;
+  objects: Map<string, { body: ArrayBuffer; contentType: string | undefined }>;
+} {
+  const objects = new Map<string, { body: ArrayBuffer; contentType: string | undefined }>();
+  const bucket = {
+    async put(key: string, value: unknown, options?: { httpMetadata?: { contentType?: string } }) {
+      if (isReadableStream(value)) {
+        throw new TypeError(
+          "Provided readable stream must have a known length (request/response body or readable half of FixedLengthStream)",
+        );
+      }
+      let body: ArrayBuffer;
+      if (value instanceof ArrayBuffer) {
+        body = value.slice(0);
+      } else if (ArrayBuffer.isView(value)) {
+        const copy = new Uint8Array(value.byteLength);
+        copy.set(new Uint8Array(value.buffer, value.byteOffset, value.byteLength));
+        body = copy.buffer;
+      } else {
+        throw new TypeError("unexpected R2 put value");
+      }
+      objects.set(key, { body, contentType: options?.httpMetadata?.contentType });
+      return {} as R2Object;
+    },
+    async delete(key: string) {
+      objects.delete(key);
+    },
+  } as R2Bucket;
+  return { bucket, objects };
+}
+
+function chunkedMp3Response(bytes: Uint8Array): Response {
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      const mid = Math.max(1, Math.floor(bytes.byteLength / 2));
+      controller.enqueue(bytes.subarray(0, mid));
+      controller.enqueue(bytes.subarray(mid));
+      controller.close();
+    },
+  });
+  return new Response(stream, {
+    status: 200,
+    headers: { "content-type": "audio/mpeg" },
+  });
+}
+
+describe("handleRecording buffers chunked Twilio media for R2", () => {
+  let db: D1Database;
+  let env: Env;
+  let restoreFetch: () => void;
+  const r2 = memoryR2();
+  const mp3 = new Uint8Array([0xff, 0xfb, 0x90, 0x00, 0x01, 0x02, 0x03, 0x04]);
+
+  beforeEach(async () => {
+    db = createMemoryD1();
+    env = testEnv(db, { publicKey: "unused", privateKey: "unused" });
+    env.VOICEMAIL = r2.bucket;
+    r2.objects.clear();
+    const original = globalThis.fetch;
+    globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes("/Recordings/")) {
+        const response = chunkedMp3Response(mp3);
+        expect(response.headers.get("content-length")).toBeNull();
+        const auth = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined)).get(
+          "authorization",
+        );
+        expect(auth).toBe(`Basic ${btoa("ACtest:test-token")}`);
+        return response;
+      }
+      return new Response("", { status: 201 });
+    };
+    restoreFetch = () => {
+      globalThis.fetch = original;
+    };
+  });
+
+  afterEach(() => {
+    restoreFetch();
+  });
+
+  it("stores voicemail audio when Twilio returns a stream with no Content-Length", async () => {
+    const callSid = "CA0e8b094d541c4b896f3af9faf169cf16";
+    const recordingSid = "REtestchunked";
+    const call = ringingCall(callSid, "inbound");
+    call.status = "voicemail";
+    expect(await insertCall(db, call)).toBe(true);
+
+    const response = await handleRecording(env, idleCtx(), {
+      RecordingStatus: "completed",
+      RecordingSid: recordingSid,
+      RecordingUrl: `https://api.twilio.com/2010-04-01/Accounts/ACtest/Recordings/${recordingSid}`,
+      CallSid: callSid,
+      RecordingDuration: "12",
+    });
+    expect(response.status).toBe(204);
+
+    const r2Key = `voicemail/${callSid}/${recordingSid}.mp3`;
+    const stored = r2.objects.get(r2Key);
+    expect(stored).toBeDefined();
+    expect(stored?.contentType).toBe("audio/mpeg");
+    expect(new Uint8Array(stored!.body)).toEqual(mp3);
+
+    const row = await getVoicemailByR2Key(db, r2Key);
+    expect(row?.call_id).toBe(call.id);
+    expect(row?.duration_sec).toBe(12);
   });
 });

@@ -611,7 +611,7 @@ export async function handleRecording(
   const media = await fetch(mediaUrl, {
     headers: { Authorization: `Basic ${basic}` },
   });
-  if (!media.ok || !media.body) {
+  if (!media.ok) {
     console.error(
       JSON.stringify({
         message: "twilio recording fetch failed",
@@ -625,7 +625,10 @@ export async function handleRecording(
 
   const r2Key = `voicemail/${callSid}/${recordingSid}.mp3`;
   const contentType = media.headers.get("content-type") ?? "audio/mpeg";
-  await env.VOICEMAIL.put(r2Key, media.body, {
+  // Twilio media is often Transfer-Encoding: chunked with no Content-Length.
+  // R2 put() rejects unknown-length streams; buffer first.
+  const audio = await media.arrayBuffer();
+  await env.VOICEMAIL.put(r2Key, audio, {
     httpMetadata: { contentType },
   });
 

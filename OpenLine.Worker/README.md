@@ -304,4 +304,4 @@ Confirm `observability.enabled` and `observability.traces.enabled` remain `true`
 ## Workers Free limits
 
 - No Durable Objects, KV, Queues, Workflows, or Containers. The assistant uses ConversationRelay (text over a Worker WebSocket), not a media bridge.
-- CPU budget is tight (~10 ms on the free bundled model). Recordings are **streamed** from Twilio into R2; the Worker does not transcode audio. Gemini calls are `fetch` (I/O), and replies are short text.
+- CPU budget is tight (~10 ms on the free bundled model). Voicemail recordings (max 180s) are read into an ArrayBuffer then stored in R2 — Twilio media is often chunked with no Content-Length, which R2 `put()` rejects. The Worker does not transcode audio. Gemini calls are `fetch` (I/O), and replies are short text.
