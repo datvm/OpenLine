@@ -45,6 +45,15 @@ public sealed class AppState : IAsyncDisposable
     public string? ClientIdentity { get; private set; }
     public IReadOnlyList<ClientDto> Clients { get; private set; } = [];
     public bool Ready { get; private set; }
+
+    /// <summary>
+    /// True until the first successful <c>Device.register()</c> in this session.
+    /// Stays true so bootstrap and page load never auto-register (browsers need a
+    /// user gesture for mic/WebRTC). Answer, outbound Call, and take-over call
+    /// <see cref="EnsureVoiceRegisteredAsync"/> from those existing button clicks.
+    /// After it is false, a hidden tab unregisters and a visible tab re-registers
+    /// with no banner.
+    /// </summary>
     public bool VoiceNeedsGesture { get; private set; } = true;
     public bool PushEnabled { get; private set; }
     public string? ActionError { get; private set; }
@@ -455,6 +464,9 @@ public sealed class AppState : IAsyncDisposable
     public async Task ConnectAsync(string e164)
     {
         await EnsureVoiceRegisteredAsync();
+        if (!Voice.IsRegistered)
+            return;
+
         await Voice.ConnectAsync(e164);
     }
 
