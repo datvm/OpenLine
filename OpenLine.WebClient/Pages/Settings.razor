@@ -76,11 +76,7 @@
         </div>
     </dl>
     <p class="muted">This browser keeps a client identity until you revoke the session.</p>
-    @if (State.VoiceNeedsGesture && State.Voice.IsInitialized && !State.Voice.IsRegistered)
-    {
-        <button type="button" class="btn primary" @onclick="EnableCallingAsync">Enable calling</button>
-    }
-    else if (State.Voice.IsRegistered)
+    @if (State.Voice.IsRegistered)
     {
         <p class="muted">This browser is registered for calls.</p>
     }
@@ -209,8 +205,6 @@
         if (State.ActionError is null)
             _saved = true;
     }
-
-    private Task EnableCallingAsync() => State.EnsureVoiceRegisteredAsync();
 
     private Task EnablePushAsync() => State.EnablePushAsync();
 
