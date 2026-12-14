@@ -4,9 +4,11 @@ import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
 import android.media.MediaPlayer
+import android.net.Uri
 import android.os.Build
 import android.telecom.DisconnectCause
 import androidx.core.content.ContextCompat
+import com.openline.phone.data.AppLogin
 import com.openline.phone.data.CallActionResult
 import com.openline.phone.data.ClientDevice
 import com.openline.phone.data.Conversation
@@ -110,8 +112,73 @@ class OpenLineRepository(private val app: Context) {
         _banner.value = null
     }
 
+    fun beginPasskeyLogin(context: Context, baseUrl: String): Boolean {
+        val trimmed = baseUrl.trim().trimEnd('/')
+        if (trimmed.isBlank()) {
+            _banner.value = "Enter the OpenLine address."
+            return false
+        }
+        session.apiBaseUrl = trimmed
+        val state = AppLogin.newState()
+        session.pendingLoginState = state
+        _banner.value = "Sign in with your passkey in the browser…"
+        val opened = AppLogin.launch(context, AppLogin.loginUrl(trimmed, state))
+        if (!opened) {
+            _banner.value = "Could not open a browser for sign-in."
+            return false
+        }
+        return true
+    }
+
+    suspend fun completePasskeyLogin(uri: Uri) {
+        val parsed = AppLogin.parseCallback(uri) ?: return
+        if (!parsed.error.isNullOrBlank()) {
+            _banner.value = parsed.error
+            return
+        }
+        val expected = session.pendingLoginState
+        if (expected.isBlank() || parsed.state != expected) {
+            _banner.value = "Sign-in expired. Try again."
+            return
+        }
+        if (parsed.token.isBlank() || !parsed.token.startsWith(AppLogin.TOKEN_PREFIX)) {
+            _banner.value = "OpenLine did not return a sign-in token."
+            return
+        }
+        session.savePasskeyLogin(session.apiBaseUrl, parsed.token, parsed.accessClientId, parsed.accessClientSecret)
+        finishConnect()
+    }
+
     suspend fun connect(baseUrl: String, accessId: String, accessSecret: String) {
         session.saveAccess(baseUrl, accessId, accessSecret)
+        finishConnect()
+    }
+
+    suspend fun signOut() {
+        _busy.value = true
+        try {
+            withContext(Dispatchers.IO) { api.logout() }
+            session.clearSession()
+            calls.clear()
+            conversations.clear()
+            messages.clear()
+            voicemails.clear()
+            publishLists()
+            _me.value = null
+            _devices.value = emptyList()
+            _incoming.value = null
+            _claimedSid.value = null
+            _synced.value = false
+            _banner.value = "Signed out."
+            _unreachable.value = false
+            voice.unregister()
+            RingService.stop(app)
+        } finally {
+            _busy.value = false
+        }
+    }
+
+    private suspend fun finishConnect() {
         _busy.value = true
         try {
             withContext(Dispatchers.IO) {

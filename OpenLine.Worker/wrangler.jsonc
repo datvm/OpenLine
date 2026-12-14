@@ -21,7 +21,8 @@
 		"html_handling": "auto-trailing-slash",
 		"run_worker_first": [
 			"/api/*",
-			"/twilio/*"
+			"/twilio/*",
+			"/login/*"
 		]
 	},
 	// Replace database_id after: npx wrangler d1 create openline
@@ -39,9 +40,10 @@
 			"bucket_name": "openline-voicemail"
 		}
 	],
-	// Routes send /api and /twilio to this Worker. They do not bypass Cloudflare
-	// Access. /twilio* on openline.lukevo.com stays on the login page until the
-	// destination in access/twilio-webhook-bypass.jsonc is saved on the bypass
+	// Routes send /api, /twilio, and /login to this Worker. They do not bypass
+	// Cloudflare Access. /login/app must stay on the OpenLine login app so Android
+	// passkey works. /twilio* on openline.lukevo.com stays on the login page until
+	// the destination in access/twilio-webhook-bypass.jsonc is saved on the bypass
 	// app. POLICY_AUD is the login app "OpenLine", not that bypass app.
 	"routes": [
 		{
@@ -50,6 +52,10 @@
 		},
 		{
 			"pattern": "openline.lukevo.com/twilio/*",
+			"zone_name": "lukevo.com"
+		},
+		{
+			"pattern": "openline.lukevo.com/login/*",
 			"zone_name": "lukevo.com"
 		}
 	],

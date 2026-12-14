@@ -1,4 +1,5 @@
-import { requireUser } from "./auth";
+import { APP_LOGIN_PATHS, handleAppLogin } from "./app-login";
+import { bearerToken, requireUser } from "./auth";
 import {
   answerCall,
   handCallToBot,
@@ -11,6 +12,8 @@ import {
   DEFAULT_HOLD_MUSIC_URL,
   HOLD_MUSIC_URL_MAX_LEN,
   deleteVoicemailRecord,
+  revokeAppTokenByHash,
+  sha256Hex,
   getCallByTwilioSid,
   getClientById,
   getConversation,
@@ -220,6 +223,14 @@ async function handleApi(
   const method = request.method;
 
   try {
+    if (method === "POST" && path === "/api/logout") {
+      const token = bearerToken(request);
+      if (token) {
+        await revokeAppTokenByHash(env.DB, await sha256Hex(token), nowIso());
+      }
+      return noContent(request);
+    }
+
     if (method === "GET" && path === "/api/me") {
       const holdMusicUrl = await getHoldMusicUrl(env.DB);
       return json(request, toMe(user, holdMusicUrl));
@@ -595,11 +606,14 @@ export default {
     );
 
     try {
-      if (request.method === "OPTIONS" && path.startsWith("/api")) {
+      if (request.method === "OPTIONS" && (path.startsWith("/api") || path.startsWith("/login"))) {
         return corsPreflight(request);
       }
       if (path.startsWith("/twilio/")) {
         return handleTwilio(request, env, ctx, path);
+      }
+      if (APP_LOGIN_PATHS.has(path)) {
+        return handleAppLogin(request, env, ctx);
       }
       if (path.startsWith("/api/")) {
         return handleApi(request, env, ctx, path);

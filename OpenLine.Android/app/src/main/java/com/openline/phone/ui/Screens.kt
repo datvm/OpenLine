@@ -437,6 +437,7 @@ private fun SettingsScreen(repo: OpenLineRepository, signedIn: Boolean, modifier
     var ringTimeout by remember { mutableIntStateOf(20) }
     var holdMusic by remember { mutableStateOf(HoldMusic.first().second) }
     var hydrated by remember { mutableStateOf(false) }
+    var showServiceToken by remember { mutableStateOf(repo.session.accessClientId.isNotBlank() && repo.session.appToken.isBlank()) }
     LaunchedEffect(me?.email, me?.holdMusicUrl) {
         val profile = me ?: return@LaunchedEffect
         if (hydrated) return@LaunchedEffect
@@ -455,25 +456,60 @@ private fun SettingsScreen(repo: OpenLineRepository, signedIn: Boolean, modifier
         item {
             Text("Settings", fontSize = 28.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(20.dp, 12.dp, 20.dp, 4.dp))
             Text(
-                "Cloudflare Access service token. Name the token with your email so this phone is that household user.",
+                if (signedIn) {
+                    "Signed in as this household member. Sign in again with a passkey to refresh, or sign out on this phone."
+                } else {
+                    "Type the OpenLine address you were given. Sign in with your passkey in the browser — you do not paste any Access tokens."
+                },
                 modifier = Modifier.padding(horizontal = 20.dp),
                 color = androidx.compose.material3.MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            OutlinedTextField(base, { base = it }, Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp), label = { Text("API base URL") }, singleLine = true)
-            OutlinedTextField(accessId, { accessId = it }, Modifier.fillMaxWidth().padding(horizontal = 20.dp), label = { Text("Access client ID") }, singleLine = true)
             OutlinedTextField(
-                secret,
-                { secret = it },
+                base,
+                { base = it },
                 Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp),
-                label = { Text("Access client secret") },
+                label = { Text("OpenLine address") },
+                placeholder = { Text("https://openline.example") },
                 singleLine = true,
-                visualTransformation = PasswordVisualTransformation(),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
             )
             Button(
-                onClick = { scope.launch { repo.connect(base, accessId, secret) } },
-                enabled = !busy && accessId.isNotBlank() && secret.isNotBlank(),
+                onClick = { repo.beginPasskeyLogin(context, base) },
+                enabled = !busy && base.isNotBlank(),
                 modifier = Modifier.padding(horizontal = 20.dp),
-            ) { Text(if (busy) "Connecting…" else "Connect") }
+            ) { Text(if (signedIn) "Sign in again with passkey" else "Sign in with passkey") }
+            if (signedIn) {
+                TextButton(
+                    onClick = { scope.launch { repo.signOut() } },
+                    enabled = !busy,
+                    modifier = Modifier.padding(horizontal = 12.dp),
+                ) { Text("Sign out on this phone") }
+            }
+            TextButton(
+                onClick = { showServiceToken = !showServiceToken },
+                modifier = Modifier.padding(horizontal = 12.dp),
+            ) { Text(if (showServiceToken) "Hide advanced sign-in" else "Use a service token instead") }
+            if (showServiceToken) {
+                Text(
+                    "Only if someone already set up an Access service token for this phone. Most people should use a passkey.",
+                    modifier = Modifier.padding(horizontal = 20.dp),
+                    color = androidx.compose.material3.MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                OutlinedTextField(accessId, { accessId = it }, Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp), label = { Text("Access client ID") }, singleLine = true)
+                OutlinedTextField(
+                    secret,
+                    { secret = it },
+                    Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp),
+                    label = { Text("Access client secret") },
+                    singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(),
+                )
+                Button(
+                    onClick = { scope.launch { repo.connect(base, accessId, secret) } },
+                    enabled = !busy && accessId.isNotBlank() && secret.isNotBlank(),
+                    modifier = Modifier.padding(horizontal = 20.dp),
+                ) { Text(if (busy) "Connecting…" else "Connect with service token") }
+            }
         }
         if (signedIn && me != null) {
             item {
