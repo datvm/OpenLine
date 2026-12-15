@@ -6,6 +6,15 @@ TWILIO_TWIML_APP_SID=
 TWILIO_PHONE_NUMBER=
 # CR… from Twilio Voice Push Credentials (FCM). Required for the Android client; the browser ignores it.
 TWILIO_PUSH_CREDENTIAL_SID=
+# SignalWire Compatibility (only needed when TELEPHONY_PROVIDER=signalwire in wrangler vars).
+SIGNALWIRE_SPACE=
+SIGNALWIRE_PROJECT_ID=
+SIGNALWIRE_API_TOKEN=
+SIGNALWIRE_SIGNING_KEY=
+SIGNALWIRE_PHONE_NUMBER=
+SIGNALWIRE_APPLICATION_SID=
+# client (default, TwiML <Client>) or verto
+SIGNALWIRE_DIAL=client
 VAPID_PUBLIC_KEY=
 VAPID_PRIVATE_KEY=
 VAPID_SUBJECT=mailto:you@example.com

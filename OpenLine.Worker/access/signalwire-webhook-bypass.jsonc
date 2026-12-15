@@ -1,0 +1,29 @@
+// Shape example: add /signalwire* destinations on the same Bypass application
+// as access/twilio-webhook-bypass.jsonc (or a sibling app with Bypass / Everyone).
+// Wrangler cannot apply this. Do not copy this app's aud into POLICY_AUD.
+{
+	"name": "OpenLine SignalWire webhooks",
+	"type": "self_hosted",
+	"destinations": [
+		{
+			"type": "public",
+			"uri": "openline.lukevo.workers.dev/signalwire*"
+		},
+		{
+			"type": "public",
+			"uri": "openline.lukevo.com/signalwire*"
+		}
+	],
+	"policies": [
+		{
+			"precedence": 1,
+			"name": "Bypass SignalWire webhooks",
+			"decision": "bypass",
+			"include": [
+				{
+					"everyone": {}
+				}
+			]
+		}
+	]
+}

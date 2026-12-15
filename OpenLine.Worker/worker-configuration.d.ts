@@ -12,8 +12,18 @@ interface __BaseEnv_Env {
 	TWILIO_API_SECRET: string;
 	TWILIO_TWIML_APP_SID: string;
 	TWILIO_PHONE_NUMBER: string;
+	TWILIO_PUBLIC_ORIGIN?: string;
 	/** Twilio Push Credential SID (CR…) so Android FCM can deliver Voice CallInvites. Optional for the browser. */
 	TWILIO_PUSH_CREDENTIAL_SID?: string;
+	TELEPHONY_PROVIDER?: string;
+	SIGNALWIRE_SPACE?: string;
+	SIGNALWIRE_PROJECT_ID?: string;
+	SIGNALWIRE_API_TOKEN?: string;
+	SIGNALWIRE_SIGNING_KEY?: string;
+	SIGNALWIRE_PHONE_NUMBER?: string;
+	SIGNALWIRE_APPLICATION_SID?: string;
+	SIGNALWIRE_PUBLIC_ORIGIN?: string;
+	SIGNALWIRE_DIAL?: string;
 	VAPID_PUBLIC_KEY: string;
 	VAPID_PRIVATE_KEY: string;
 	VAPID_SUBJECT: string;

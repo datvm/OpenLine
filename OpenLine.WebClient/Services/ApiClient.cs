@@ -47,6 +47,12 @@ public sealed class ApiClient
     public Task<MeDto?> GetMeAsync(CancellationToken ct = default) =>
         SendAsync<MeDto>(HttpMethod.Get, "api/me", core: true, ct: ct);
 
+    public Task<NumbersResponse?> GetNumbersAsync(CancellationToken ct = default) =>
+        SendAsync<NumbersResponse>(HttpMethod.Get, "api/numbers", ct: ct);
+
+    public Task<NumbersResponse?> SaveNumbersAsync(IReadOnlyList<NumberDto> numbers, CancellationToken ct = default) =>
+        SendAsync<NumbersResponse>(HttpMethod.Put, "api/numbers", new SaveNumbersRequest(numbers), ct: ct);
+
     public Task<MeDto?> UpdateMeAsync(UpdateMeRequest body, CancellationToken ct = default) =>
         SendAsync<MeDto>(HttpMethod.Put, "api/me", body, ct: ct);
 
@@ -82,8 +88,15 @@ public sealed class ApiClient
             $"api/conversations/{Uri.EscapeDataString(id)}/messages",
             ct: ct);
 
-    public Task<MessageDto?> SendSmsAsync(string to, string body, CancellationToken ct = default) =>
-        SendAsync<MessageDto>(HttpMethod.Post, "api/sms", new SendSmsRequest(to, body), ct: ct);
+    public Task<MessageDto?> SendSmsAsync(string to, string body, string? from = null, CancellationToken ct = default) =>
+        SendAsync<MessageDto>(HttpMethod.Post, "api/sms", new SendSmsRequest(to, body, from), ct: ct);
+
+    public Task<CallEnvelopeDto?> RecordOutboundCallAsync(
+        string to,
+        string sid,
+        string? from = null,
+        CancellationToken ct = default) =>
+        SendAsync<CallEnvelopeDto>(HttpMethod.Post, "api/calls/outbound", new OutboundCallRequest(to, sid, from), ct: ct);
 
     public Task<ConversationDto?> MarkConversationReadAsync(string id, CancellationToken ct = default) =>
         SendAsync<ConversationDto>(HttpMethod.Post, $"api/conversations/{Uri.EscapeDataString(id)}/read", ct: ct);

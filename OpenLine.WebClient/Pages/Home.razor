@@ -26,6 +26,7 @@
                 <button type="button" class="key" @onclick="() => Press(key)">@key</button>
             }
         </div>
+        <LinePicker />
         @if (!string.IsNullOrEmpty(_dialError))
         {
             <p class="field-error">@_dialError</p>

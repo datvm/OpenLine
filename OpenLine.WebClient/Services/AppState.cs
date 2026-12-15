@@ -44,6 +44,11 @@ public sealed class AppState : IAsyncDisposable
     public string? ClientId { get; private set; }
     public string? ClientIdentity { get; private set; }
     public IReadOnlyList<ClientDto> Clients { get; private set; } = [];
+    public IReadOnlyList<NumberDto> Numbers { get; private set; } = [];
+    public string? SelectedFrom { get; private set; }
+    public string Provider =>
+        string.IsNullOrWhiteSpace(Me?.Provider) ? "twilio" : Me.Provider.Trim().ToLowerInvariant();
+    public bool AssistantAvailable => Provider != "signalwire";
     public bool Ready { get; private set; }
 
     /// <summary>
@@ -461,19 +466,50 @@ public sealed class AppState : IAsyncDisposable
 
     public Task SetMutedAsync(bool muted) => Voice.MuteAsync(muted);
 
+    public async Task SetSelectedFromAsync(string? e164)
+    {
+        SelectedFrom = string.IsNullOrWhiteSpace(e164) ? null : e164.Trim();
+        await _store.SetFromAsync(SelectedFrom);
+        Notify();
+    }
+
+    public async Task<NumbersResponse?> SaveNumbersAsync(IReadOnlyList<NumberDto> numbers)
+    {
+        ActionError = null;
+        var saved = await _api.SaveNumbersAsync(numbers);
+        if (saved?.Numbers is null)
+        {
+            ActionError = "Could not save household numbers.";
+            Notify();
+            return null;
+        }
+
+        ApplyNumbers(saved);
+        Notify();
+        return saved;
+    }
+
     public async Task ConnectAsync(string e164)
     {
         await EnsureVoiceRegisteredAsync();
         if (!Voice.IsRegistered)
             return;
 
-        await Voice.ConnectAsync(e164);
+        var sid = await Voice.ConnectAsync(e164, SelectedFrom);
+        if (!string.IsNullOrEmpty(SelectedFrom))
+            await _store.SetFromAsync(SelectedFrom);
+        if (!string.IsNullOrEmpty(sid))
+        {
+            var recorded = await _api.RecordOutboundCallAsync(e164, sid, SelectedFrom);
+            if (recorded?.Call is not null)
+                MergeCalls([recorded.Call]);
+        }
     }
 
     public async Task<MessageDto?> SendSmsAsync(string to, string body)
     {
         ActionError = null;
-        var message = await _api.SendSmsAsync(to, body);
+        var message = await _api.SendSmsAsync(to, body, SelectedFrom);
         if (message is null)
         {
             ActionError = "Could not send message.";
@@ -701,6 +737,8 @@ public sealed class AppState : IAsyncDisposable
             if (Me is null)
                 return;
 
+            await RefreshNumbersAsync(ct);
+
             if (string.IsNullOrEmpty(identity) || string.IsNullOrEmpty(clientId))
             {
                 var label = await DeviceLabelAsync();
@@ -740,7 +778,7 @@ public sealed class AppState : IAsyncDisposable
                 }
 
                 if (token is not null && !string.IsNullOrEmpty(token.Token))
-                    await Voice.InitAsync(token.Token, token.Identity ?? identity);
+                    await Voice.InitAsync(token.Token, token.Identity ?? identity, token.Provider ?? Provider);
             }
 
             var sync = await _api.SyncAsync(_since, ct);
@@ -820,7 +858,7 @@ public sealed class AppState : IAsyncDisposable
 
                 var token = await _api.GetVoiceTokenAsync(ClientIdentity, ct);
                 if (token is not null && !string.IsNullOrEmpty(token.Token))
-                    await Voice.InitAsync(token.Token, token.Identity ?? ClientIdentity);
+                    await Voice.InitAsync(token.Token, token.Identity ?? ClientIdentity, token.Provider ?? Provider);
             }
         }
         catch (OperationCanceledException)
@@ -1129,6 +1167,28 @@ public sealed class AppState : IAsyncDisposable
 
         var url = $"{_api.BaseUrl}api/clients/{Uri.EscapeDataString(ClientId)}/voice-active";
         _ = _js.InvokeVoidAsync("openLineApp.watchVoicePresence", url, ClientIdentity);
+    }
+
+    private async Task RefreshNumbersAsync(CancellationToken ct = default)
+    {
+        var payload = await _api.GetNumbersAsync(ct);
+        ApplyNumbers(payload);
+    }
+
+    private void ApplyNumbers(NumbersResponse? payload)
+    {
+        var list = payload?.Numbers?.Where(n => !string.IsNullOrWhiteSpace(n.E164)).ToList() ?? [];
+        Numbers = list;
+        var preferred = SelectedFrom;
+        if (string.IsNullOrEmpty(preferred))
+            preferred = null;
+        if (preferred is not null && list.All(n => n.E164 != preferred))
+            preferred = null;
+        SelectedFrom = preferred
+            ?? payload?.DefaultE164
+            ?? Me?.DefaultE164
+            ?? list.FirstOrDefault(n => n.IsDefault)?.E164
+            ?? list.FirstOrDefault()?.E164;
     }
 
     private void Notify() => Changed?.Invoke();

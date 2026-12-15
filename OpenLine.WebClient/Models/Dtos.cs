@@ -10,7 +10,20 @@ public sealed record MeDto(
     bool DoNotRing,
     int RingTimeoutSec,
     string? HoldMusicUrl,
-    string? AgentPrompt);
+    string? AgentPrompt,
+    string? Provider = null,
+    string? DefaultE164 = null);
+
+public sealed record NumberDto(string E164, string? Label, bool IsDefault);
+
+public sealed record NumbersResponse(
+    string? Provider,
+    string? DefaultE164,
+    IReadOnlyList<NumberDto>? Numbers);
+
+public sealed record SaveNumbersRequest(IReadOnlyList<NumberDto> Numbers);
+
+public sealed record OutboundCallRequest(string To, string Sid, string? From = null);
 
 public sealed record UpdateMeRequest(
     string? Name,
@@ -41,7 +54,7 @@ public sealed class PushSubscriptionDto
     public string Auth { get; set; } = "";
 }
 
-public sealed record VoiceTokenDto(string Token, string Identity, int TtlSec);
+public sealed record VoiceTokenDto(string Token, string Identity, int TtlSec, string? Provider = null);
 
 public sealed record VapidDto(string PublicKey);
 
@@ -71,7 +84,7 @@ public sealed record MessageDto(
 
 public sealed record MessagesResponse(IReadOnlyList<MessageDto>? Messages);
 
-public sealed record SendSmsRequest(string To, string Body);
+public sealed record SendSmsRequest(string To, string Body, string? From = null);
 
 public sealed record CallDto(
     string Id,

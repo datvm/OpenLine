@@ -182,6 +182,33 @@ export type VoicemailListJson = VoicemailJson & {
   fromE164: string | null;
 };
 
+export type NumberRow = {
+  e164: string;
+  label: string | null;
+  is_default: number;
+  created_at: string;
+};
+
+export type NumberJson = {
+  e164: string;
+  label: string | null;
+  isDefault: boolean;
+};
+
+export const E164_PATTERN = /^\+[1-9]\d{7,14}$/;
+
+export function isE164(value: string): boolean {
+  return E164_PATTERN.test(value.trim());
+}
+
+export function toNumber(row: NumberRow): NumberJson {
+  return {
+    e164: row.e164,
+    label: row.label,
+    isDefault: row.is_default !== 0,
+  };
+}
+
 export function nowIso(): string {
   return new Date().toISOString();
 }
@@ -1059,4 +1086,60 @@ export async function syncSince(
     voicemails: voicemails.results,
     removedVoicemailIds: removed.results.map((row) => row.id),
   };
+}
+
+export async function listNumbers(db: D1Database): Promise<NumberRow[]> {
+  const result = await db
+    .prepare(`SELECT e164, label, is_default, created_at FROM numbers ORDER BY is_default DESC, created_at ASC`)
+    .all<NumberRow>();
+  return result.results;
+}
+
+export async function getDefaultNumber(db: D1Database): Promise<NumberRow | null> {
+  return db
+    .prepare(`SELECT e164, label, is_default, created_at FROM numbers WHERE is_default = 1 LIMIT 1`)
+    .first<NumberRow>();
+}
+
+export async function getNumber(db: D1Database, e164: string): Promise<NumberRow | null> {
+  return db
+    .prepare(`SELECT e164, label, is_default, created_at FROM numbers WHERE e164 = ?`)
+    .bind(e164)
+    .first<NumberRow>();
+}
+
+export async function insertNumber(
+  db: D1Database,
+  row: { e164: string; label: string | null; isDefault: boolean; createdAt: string },
+): Promise<void> {
+  await db
+    .prepare(`INSERT INTO numbers (e164, label, is_default, created_at) VALUES (?, ?, ?, ?)`)
+    .bind(row.e164, row.label, row.isDefault ? 1 : 0, row.createdAt)
+    .run();
+}
+
+export async function upsertInboundNumber(db: D1Database, e164: string, createdAt: string): Promise<void> {
+  const existing = await getNumber(db, e164);
+  if (existing) {
+    return;
+  }
+  const listed = await listNumbers(db);
+  await insertNumber(db, {
+    e164,
+    label: null,
+    isDefault: listed.length === 0,
+    createdAt,
+  });
+}
+
+export async function replaceNumbers(
+  db: D1Database,
+  rows: Array<{ e164: string; label: string | null; isDefault: boolean }>,
+  createdAt: string,
+): Promise<NumberRow[]> {
+  await db.prepare(`DELETE FROM numbers`).run();
+  for (const row of rows) {
+    await insertNumber(db, { ...row, createdAt });
+  }
+  return listNumbers(db);
 }

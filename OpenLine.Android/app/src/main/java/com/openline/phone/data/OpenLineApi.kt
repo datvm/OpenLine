@@ -45,6 +45,11 @@ class OpenLineApi(
 
     fun updateMe(body: MeUpdate): Me? = send("PUT", "api/me", body, Me::class.java)
 
+    fun numbers(): NumbersResponse? = get("api/numbers", NumbersResponse::class.java)
+
+    fun saveNumbers(body: SaveNumbersRequest): NumbersResponse? =
+        send("PUT", "api/numbers", body, NumbersResponse::class.java)
+
     fun registerClient(label: String): RegisteredClient? =
         send("POST", "api/clients", mapOf("label" to label), RegisteredClient::class.java)
 
@@ -62,8 +67,11 @@ class OpenLineApi(
     fun messages(conversationId: String): List<SmsMessage>? =
         get("api/conversations/${enc(conversationId)}/messages", MessageList::class.java)?.messages
 
-    fun sendSms(to: String, body: String): SmsMessage? =
-        send("POST", "api/sms", mapOf("to" to to, "body" to body), SmsMessage::class.java)
+    fun sendSms(to: String, body: String, from: String? = null): SmsMessage? {
+        val payload = mutableMapOf("to" to to, "body" to body)
+        if (!from.isNullOrBlank()) payload["from"] = from
+        return send("POST", "api/sms", payload, SmsMessage::class.java)
+    }
 
     fun answer(sid: String): CallActionResult = postCall("api/calls/${enc(sid)}/answer")
 

@@ -1,5 +1,5 @@
-import twilio from "twilio";
 import { completeBotCall } from "./bot-call";
+import { twilioProvider } from "./telephony";
 import {
   getCallByTwilioSid,
   getUser,
@@ -8,7 +8,6 @@ import {
   updateAgentTurnBody,
   type AgentTurnRow,
 } from "./db";
-import { xmlEscape } from "./twilio";
 import {
   createVoiceAgent,
   resolveAgentScript,
@@ -17,54 +16,10 @@ import {
   type VoiceAgentProvider,
 } from "./voice-agent";
 
-const RELAY_VOICE = "en-US-Chirp3-HD-Aoede";
-
-export function websocketUrlFor(origin: string): string {
-  const base = origin.replace(/\/+$/, "");
-  return `${base.replace(/^http:/, "ws:").replace(/^https:/, "wss:")}/twilio/voice/relay`;
-}
-
-/** Parent Call TwiML. Twilio speaks and listens; the Worker only sees text. */
-export function conversationRelayTwimlXml(origin: string, callSid: string, greeting: string): string {
-  const url = websocketUrlFor(origin);
-  const action = `${origin.replace(/\/+$/, "")}/twilio/voice/relay-action`;
-  return (
-    `<?xml version="1.0" encoding="UTF-8"?><Response><Connect action="${xmlEscape(action)}">` +
-    `<ConversationRelay url="${xmlEscape(url)}" language="en-US" ttsProvider="Google" voice="${RELAY_VOICE}" ` +
-    `transcriptionProvider="Google" interruptible="any" dtmfDetection="true" welcomeGreeting="${xmlEscape(greeting)}" ` +
-    `applicationReconnect="true">` +
-    `<Parameter name="callSid" value="${xmlEscape(callSid)}"/>` +
-    `</ConversationRelay></Connect></Response>`
-  );
-}
-
-function signatureCandidates(requestUrl: string): string[] {
-  const wss = requestUrl.replace(/^http:/, "ws:").replace(/^https:/, "wss:");
-  const https = requestUrl.replace(/^ws:/, "http:").replace(/^wss:/, "https:");
-  return [...new Set([wss, https, requestUrl])];
-}
+export { conversationRelayTwimlXml, websocketUrlFor } from "./bot-twiml";
 
 export function verifyTwilioWebSocket(request: Request, env: Env): boolean {
-  const signature = request.headers.get("X-Twilio-Signature") ?? "";
-  const authToken = env.TWILIO_AUTH_TOKEN;
-  if (!signature || !authToken) {
-    return false;
-  }
-  for (const url of signatureCandidates(request.url)) {
-    try {
-      if (twilio.validateRequest(authToken, signature, url, {})) {
-        return true;
-      }
-    } catch (error) {
-      console.error(
-        JSON.stringify({
-          message: "conversation relay signature check threw",
-          error: error instanceof Error ? error.message : String(error),
-        }),
-      );
-    }
-  }
-  return false;
+  return twilioProvider(env).verifyWebSocket(request);
 }
 
 type InboundMessage = {

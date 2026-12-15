@@ -20,8 +20,10 @@ import {
   getHoldMusicUrl,
   getVoicemail,
   listAgentTurns,
+  insertCall,
   insertClient,
   insertMessage,
+  isE164,
   listCalls,
   listClients,
   listConversations,
@@ -41,11 +43,15 @@ import {
   toConversation,
   toMe,
   toMessage,
+  toNumber,
   toVoicemail,
   updateUser,
   upsertConversation,
+  replaceNumbers,
   type UserRow,
 } from "./db";
+import { ensureNumbers, requireOutboundFrom } from "./numbers";
+import { fromEnv, prefixFromPath, providerForPrefix, providerIdOf } from "./telephony";
 import {
   handleDialComplete,
   handleIncomingSms,
@@ -54,10 +60,8 @@ import {
   handleRecording,
   handleSmsStatus,
   handleVoiceStatus,
-  originOf,
   parseFormParams,
   sendSms,
-  verifyTwilioSignature,
 } from "./twilio";
 import { AGENT_PROMPT_MAX_LEN } from "./voice-agent";
 import { issueVoiceToken } from "./voice-token";
@@ -160,13 +164,21 @@ async function readJson<T>(request: Request): Promise<T> {
   return (await request.json()) as T;
 }
 
-async function handleTwilio(
+async function handleTelephony(
   request: Request,
   env: Env,
   ctx: ExecutionContext,
   path: string,
 ): Promise<Response> {
-  if (path === "/twilio/voice/relay") {
+  const prefix = prefixFromPath(path);
+  if (!prefix) {
+    return new Response("Not Found", { status: 404 });
+  }
+
+  if (path === `${prefix}/voice/relay`) {
+    if (prefix !== "/twilio") {
+      return new Response("Not Found", { status: 404 });
+    }
     return handleConversationRelaySocket(request, env, ctx);
   }
 
@@ -174,29 +186,35 @@ async function handleTwilio(
     return new Response("Method Not Allowed", { status: 405, headers: { Allow: "POST" } });
   }
 
+  const verifier = providerForPrefix(env, prefix);
+  if (!verifier.hasWebhookSecrets()) {
+    return new Response("Telephony webhooks are not configured", { status: 503 });
+  }
+
   const raw = await request.text();
   const params = parseFormParams(raw);
-  if (!verifyTwilioSignature(request, env, params)) {
-    console.error(JSON.stringify({ message: "invalid twilio signature", path }));
+  if (!verifier.verifyWebhook(request, params)) {
+    console.error(JSON.stringify({ message: "invalid webhook signature", path, provider: verifier.id }));
     return new Response("Forbidden", { status: 403 });
   }
 
-  switch (path) {
-    case "/twilio/voice/incoming":
+  const rest = path.slice(prefix.length);
+  switch (rest) {
+    case "/voice/incoming":
       return handleIncomingVoice(request, env, ctx, params);
-    case "/twilio/voice/dial-complete":
+    case "/voice/dial-complete":
       return handleDialComplete(request, env, params);
-    case "/twilio/voice/status":
+    case "/voice/status":
       return handleVoiceStatus(env, ctx, params);
-    case "/twilio/voice/relay-action":
+    case "/voice/relay-action":
       return handleRelayAction(env, ctx, params);
-    case "/twilio/voice/recording":
+    case "/voice/recording":
       return handleRecording(env, ctx, params);
-    case "/twilio/voice/outbound":
+    case "/voice/outbound":
       return handleOutboundVoice(request, env, params);
-    case "/twilio/sms/incoming":
+    case "/sms/incoming":
       return handleIncomingSms(env, ctx, params);
-    case "/twilio/sms/status":
+    case "/sms/status":
       return handleSmsStatus(env, params);
     default:
       return new Response("Not Found", { status: 404 });
@@ -233,7 +251,13 @@ async function handleApi(
 
     if (method === "GET" && path === "/api/me") {
       const holdMusicUrl = await getHoldMusicUrl(env.DB);
-      return json(request, toMe(user, holdMusicUrl));
+      const numbers = await ensureNumbers(env);
+      const fallback = numbers.find((row) => row.is_default) ?? numbers[0];
+      return json(request, {
+        ...toMe(user, holdMusicUrl),
+        provider: providerIdOf(env),
+        defaultE164: fallback?.e164 ?? null,
+      });
     }
 
     if (method === "PUT" && path === "/api/me") {
@@ -295,7 +319,63 @@ async function handleApi(
       }
       const updated = await updateUser(env.DB, user.email, patch);
       const holdMusicUrl = await getHoldMusicUrl(env.DB);
-      return json(request, toMe(updated, holdMusicUrl));
+      const numbers = await ensureNumbers(env);
+      const fallback = numbers.find((row) => row.is_default) ?? numbers[0];
+      return json(request, {
+        ...toMe(updated, holdMusicUrl),
+        provider: providerIdOf(env),
+        defaultE164: fallback?.e164 ?? null,
+      });
+    }
+
+    if (method === "GET" && path === "/api/numbers") {
+      const numbers = await ensureNumbers(env);
+      const fallback = numbers.find((row) => row.is_default) ?? numbers[0];
+      return json(request, {
+        provider: providerIdOf(env),
+        defaultE164: fallback?.e164 ?? null,
+        numbers: numbers.map(toNumber),
+      });
+    }
+
+    if (method === "PUT" && path === "/api/numbers") {
+      const body = await readJson<{ numbers?: Array<{ e164?: string; label?: string | null; isDefault?: boolean }> }>(
+        request,
+      );
+      const incoming = Array.isArray(body.numbers) ? body.numbers : [];
+      const parsed: Array<{ e164: string; label: string | null; isDefault: boolean }> = [];
+      for (const item of incoming) {
+        const e164 = (item.e164 ?? "").trim();
+        if (!isE164(e164)) {
+          return json(request, { error: "Each number must be E.164, for example +15551234567." }, 400);
+        }
+        parsed.push({
+          e164,
+          label: typeof item.label === "string" && item.label.trim() ? item.label.trim() : null,
+          isDefault: Boolean(item.isDefault),
+        });
+      }
+      const unique = new Map(parsed.map((row) => [row.e164, row]));
+      if (unique.size === 0) {
+        return json(request, { error: "Add at least one household number." }, 400);
+      }
+      if (unique.size !== parsed.length) {
+        return json(request, { error: "Duplicate numbers are not allowed." }, 400);
+      }
+      const rows = [...unique.values()];
+      const defaultCount = rows.filter((row) => row.isDefault).length;
+      if (defaultCount === 0) {
+        rows[0].isDefault = true;
+      } else if (defaultCount > 1) {
+        return json(request, { error: "Exactly one number can be the default." }, 400);
+      }
+      const saved = await replaceNumbers(env.DB, rows, nowIso());
+      const fallback = saved.find((row) => row.is_default) ?? saved[0];
+      return json(request, {
+        provider: providerIdOf(env),
+        defaultE164: fallback?.e164 ?? null,
+        numbers: saved.map(toNumber),
+      });
     }
 
     if (method === "POST" && path === "/api/clients") {
@@ -414,20 +494,31 @@ async function handleApi(
     }
 
     if (method === "POST" && path === "/api/sms") {
-      const body = await readJson<{ to?: string; body?: string }>(request);
+      const body = await readJson<{ to?: string; body?: string; from?: string }>(request);
       const to = body.to?.trim() ?? "";
       const text = body.body?.trim() ?? "";
       if (!to || !text) {
         return json(request, { error: "to and body are required" }, 400);
       }
-      const sent = await sendSms(env, to, text, `${originOf(request)}/twilio/sms/status`);
+      const from = await requireOutboundFrom(env, body.from);
+      if (!from.ok) {
+        return json(request, { error: from.error }, from.status);
+      }
+      const tel = fromEnv(env);
+      const sent = await sendSms(
+        env,
+        to,
+        text,
+        from.from,
+        `${tel.publicOrigin(request)}${tel.webhookPrefix}/sms/status`,
+      );
       const createdAt = nowIso();
       const conversation = await upsertConversation(env.DB, to, createdAt, text, { markRead: true });
       const message = {
         id: crypto.randomUUID(),
         conversation_id: conversation.id,
         direction: "outbound" as const,
-        from_e164: env.TWILIO_PHONE_NUMBER || "",
+        from_e164: from.from,
         to_e164: to,
         body: text,
         twilio_sid: sent.ok ? sent.sid : null,
@@ -444,6 +535,40 @@ async function handleApi(
     if (method === "GET" && path === "/api/calls") {
       const calls = await listCalls(env.DB, 100);
       return json(request, { calls: calls.map(toCall) });
+    }
+
+    if (method === "POST" && path === "/api/calls/outbound") {
+      const body = await readJson<{ to?: string; from?: string; sid?: string }>(request);
+      const to = body.to?.trim() ?? "";
+      const sid = body.sid?.trim() ?? "";
+      if (!to || !sid) {
+        return json(request, { error: "to and sid are required" }, 400);
+      }
+      const from = await requireOutboundFrom(env, body.from);
+      if (!from.ok) {
+        return json(request, { error: from.error }, from.status);
+      }
+      const actor = await requireActingClient(request, env, user.email);
+      if (!("ok" in actor)) {
+        return json(request, actor.body, actor.status);
+      }
+      const now = nowIso();
+      await insertCall(env.DB, {
+        id: crypto.randomUUID(),
+        twilio_call_sid: sid,
+        direction: "outbound",
+        from_e164: from.from,
+        to_e164: to,
+        status: "ringing",
+        answered_by_email: actor.client.user_email,
+        answered_by_identity: actor.client.identity,
+        started_at: now,
+        ended_at: null,
+        duration_sec: null,
+        updated_at: now,
+      });
+      const call = await getCallByTwilioSid(env.DB, sid);
+      return json(request, { call: call ? toCall(call) : null }, 201);
     }
 
     const transcriptMatch = path.match(/^\/api\/calls\/([^/]+)\/transcript$/);
@@ -609,8 +734,8 @@ export default {
       if (request.method === "OPTIONS" && (path.startsWith("/api") || path.startsWith("/login"))) {
         return corsPreflight(request);
       }
-      if (path.startsWith("/twilio/")) {
-        return handleTwilio(request, env, ctx, path);
+      if (path.startsWith("/twilio/") || path.startsWith("/signalwire/")) {
+        return handleTelephony(request, env, ctx, path);
       }
       if (APP_LOGIN_PATHS.has(path)) {
         return handleAppLogin(request, env, ctx);

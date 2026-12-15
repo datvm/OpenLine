@@ -44,6 +44,10 @@ class SessionStore(context: Context) {
         get() = prefs.getBoolean(KEY_LISTENING, false)
         set(value) = edit { putBoolean(KEY_LISTENING, value) }
 
+    var lastFromE164: String?
+        get() = prefs.getString(KEY_FROM, null)
+        set(value) = edit { if (value.isNullOrBlank()) remove(KEY_FROM) else putString(KEY_FROM, value) }
+
     fun hasAccess(): Boolean =
         appToken.isNotBlank() || (accessClientId.isNotBlank() && accessClientSecret.isNotBlank())
 
@@ -109,6 +113,7 @@ class SessionStore(context: Context) {
         private const val KEY_IDENTITY = "clientIdentity"
         private const val KEY_SINCE = "since"
         private const val KEY_LISTENING = "listening"
+        private const val KEY_FROM = "lastFromE164"
 
         private fun create(context: Context): SharedPreferences {
             val masterKey = MasterKey.Builder(context)

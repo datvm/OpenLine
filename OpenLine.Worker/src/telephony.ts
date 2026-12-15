@@ -1,0 +1,479 @@
+import twilio from "twilio";
+import { conversationRelayTwimlXml } from "./bot-twiml";
+import { normalizeDeliveryStatus, type MessageDeliveryStatus } from "./db";
+import { xmlEscape } from "./xml";
+
+export type SmsSendResult =
+  | { ok: true; sid: string; status: MessageDeliveryStatus }
+  | { ok: false; error: string; code: string | null };
+
+export type ProviderId = "twilio" | "signalwire";
+export type WebhookPrefix = "/twilio" | "/signalwire";
+
+export type VoiceTokenResult =
+  | { token: string; ttlSec: number; provider: ProviderId }
+  | { error: string; status: number };
+
+export type TelephonyProvider = {
+  id: ProviderId;
+  webhookPrefix: WebhookPrefix;
+  publicOrigin(request: Request): string;
+  hasWebhookSecrets(): boolean;
+  verifyWebhook(request: Request, params: Record<string, string>): boolean;
+  verifyWebSocket(request: Request): boolean;
+  restUrl(path: string): string | null;
+  basicAuth(): string | null;
+  issueVoiceToken(identity: string): Promise<VoiceTokenResult>;
+  dialDeviceTwiml(origin: string, identity: string, parentCallSid: string): string;
+  botTwiml(origin: string, callSid: string, greeting: string): string | null;
+  updateCall(callSid: string, fields: Record<string, string>): Promise<boolean>;
+  hangupCall(callSid: string): Promise<boolean>;
+  sendSms(to: string, body: string, from: string, statusCallbackUrl: string): Promise<SmsSendResult>;
+  fetchRecording(recordingUrl: string): Promise<Response | null>;
+};
+
+export const TOKEN_TTL_SEC = 3600;
+export const ANSWER_DIAL_TIMEOUT_SEC = 20;
+
+export function providerIdOf(env: Env): ProviderId {
+  return env.TELEPHONY_PROVIDER?.trim().toLowerCase() === "signalwire" ? "signalwire" : "twilio";
+}
+
+export function fromEnv(env: Env): TelephonyProvider {
+  return providerIdOf(env) === "signalwire" ? signalwireProvider(env) : twilioProvider(env);
+}
+
+export function providerForPrefix(env: Env, prefix: WebhookPrefix): TelephonyProvider {
+  return prefix === "/signalwire" ? signalwireProvider(env) : twilioProvider(env);
+}
+
+export function prefixFromPath(path: string): WebhookPrefix | null {
+  if (path.startsWith("/signalwire/")) {
+    return "/signalwire";
+  }
+  if (path.startsWith("/twilio/")) {
+    return "/twilio";
+  }
+  return null;
+}
+
+export function bootstrapPhoneNumber(env: Env): string {
+  if (providerIdOf(env) === "signalwire") {
+    return (env.SIGNALWIRE_PHONE_NUMBER || env.TWILIO_PHONE_NUMBER || "").trim();
+  }
+  return (env.TWILIO_PHONE_NUMBER || "").trim();
+}
+
+export function configuredOrigin(env: Env, prefix: WebhookPrefix, request: Request): string {
+  const key = prefix === "/signalwire" ? env.SIGNALWIRE_PUBLIC_ORIGIN : env.TWILIO_PUBLIC_ORIGIN;
+  const configured = key?.trim().replace(/\/$/, "");
+  if (configured) {
+    return configured;
+  }
+  return new URL(request.url).origin;
+}
+
+/** HMAC-SHA1 over URL + sorted POST params (Twilio / SignalWire Compatibility). */
+export function validateHmacSignature(
+  secret: string,
+  signature: string,
+  url: string,
+  params: Record<string, string>,
+): boolean {
+  if (!secret || !signature) {
+    return false;
+  }
+  try {
+    return twilio.validateRequest(secret, signature, url, params);
+  } catch {
+    return false;
+  }
+}
+
+export function dialClientTwimlXml(
+  origin: string,
+  identity: string,
+  parentCallSid: string,
+  prefix: WebhookPrefix = "/twilio",
+  timeoutSec = ANSWER_DIAL_TIMEOUT_SEC,
+): string {
+  const timeout = Math.max(1, Math.min(60, Math.round(timeoutSec)));
+  const statusUrl = `${origin}${prefix}/voice/status`;
+  const actionUrl = `${origin}${prefix}/voice/dial-complete`;
+  return `<?xml version="1.0" encoding="UTF-8"?><Response><Dial answerOnBridge="true" timeout="${timeout}" action="${xmlEscape(actionUrl)}" method="POST"><Client statusCallback="${xmlEscape(statusUrl)}" statusCallbackEvent="answered completed"><Identity>${xmlEscape(identity)}</Identity><Parameter name="parentCallSid" value="${xmlEscape(parentCallSid)}"/></Client></Dial></Response>`;
+}
+
+export function dialVertoTwimlXml(
+  origin: string,
+  identity: string,
+  space: string,
+  prefix: WebhookPrefix = "/signalwire",
+  timeoutSec = ANSWER_DIAL_TIMEOUT_SEC,
+): string {
+  const timeout = Math.max(1, Math.min(60, Math.round(timeoutSec)));
+  const statusUrl = `${origin}${prefix}/voice/status`;
+  const actionUrl = `${origin}${prefix}/voice/dial-complete`;
+  const address = `${identity}@${space}.verto.signalwire.com`;
+  return `<?xml version="1.0" encoding="UTF-8"?><Response><Dial answerOnBridge="true" timeout="${timeout}" action="${xmlEscape(actionUrl)}" method="POST"><Verto statusCallback="${xmlEscape(statusUrl)}" statusCallbackEvent="answered completed">${xmlEscape(address)}</Verto></Dial></Response>`;
+}
+
+function clipError(value: string | null | undefined): string | null {
+  const trimmed = (value ?? "").replace(/\s+/g, " ").trim();
+  if (!trimmed) {
+    return null;
+  }
+  return trimmed.slice(0, 300);
+}
+
+function asErrorCode(value: unknown): string | null {
+  if (typeof value === "number" && Number.isFinite(value)) {
+    return String(Math.trunc(value));
+  }
+  if (typeof value === "string" && value.trim()) {
+    return value.trim().slice(0, 32);
+  }
+  return null;
+}
+
+async function restUpdateCall(
+  restUrl: string | null,
+  basic: string | null,
+  callSid: string,
+  fields: Record<string, string>,
+  label: string,
+): Promise<boolean> {
+  if (!restUrl || !basic) {
+    console.error(JSON.stringify({ message: `${label} call update missing credentials`, callSid }));
+    return false;
+  }
+  const response = await fetch(`${restUrl}/Calls/${encodeURIComponent(callSid)}.json`, {
+    method: "POST",
+    headers: {
+      Authorization: `Basic ${basic}`,
+      "Content-Type": "application/x-www-form-urlencoded",
+    },
+    body: new URLSearchParams(fields),
+  });
+  if (!response.ok) {
+    const text = await response.text();
+    console.error(
+      JSON.stringify({
+        message: `${label} call update failed`,
+        status: response.status,
+        callSid,
+        body: text.slice(0, 500),
+      }),
+    );
+    return false;
+  }
+  return true;
+}
+
+async function hangupViaRest(
+  update: (sid: string, fields: Record<string, string>) => Promise<boolean>,
+  callSid: string,
+): Promise<boolean> {
+  if (await update(callSid, { Status: "completed" })) {
+    return true;
+  }
+  return update(callSid, { Status: "canceled" });
+}
+
+async function sendCompatibilitySms(
+  restUrl: string | null,
+  basic: string | null,
+  from: string,
+  to: string,
+  body: string,
+  statusCallbackUrl: string,
+  label: string,
+): Promise<SmsSendResult> {
+  if (!restUrl || !basic || !from) {
+    return { ok: false, error: `${label} SMS is not configured`, code: null };
+  }
+  const form = new URLSearchParams({ To: to, From: from, Body: body });
+  if (statusCallbackUrl) {
+    form.set("StatusCallback", statusCallbackUrl);
+  }
+  let response: Response;
+  try {
+    response = await fetch(`${restUrl}/Messages.json`, {
+      method: "POST",
+      headers: {
+        Authorization: `Basic ${basic}`,
+        "Content-Type": "application/x-www-form-urlencoded",
+      },
+      body: form,
+    });
+  } catch {
+    return { ok: false, error: `Could not reach ${label}`, code: null };
+  }
+  let payload: { sid?: string; status?: string; message?: string; error_message?: string; error_code?: unknown } = {};
+  try {
+    payload = (await response.json()) as typeof payload;
+  } catch {
+    payload = {};
+  }
+  if (!response.ok || !payload.sid) {
+    return {
+      ok: false,
+      error: clipError(payload.error_message || payload.message) ?? `${label} SMS failed (${response.status})`,
+      code: asErrorCode(payload.error_code),
+    };
+  }
+  return {
+    ok: true,
+    sid: payload.sid,
+    status: normalizeDeliveryStatus(payload.status) ?? "queued",
+  };
+}
+
+async function fetchRecordingMedia(
+  recordingUrl: string,
+  basic: string | null,
+  label: string,
+): Promise<Response | null> {
+  if (!basic) {
+    return null;
+  }
+  const mediaUrl = recordingUrl.endsWith(".mp3") ? recordingUrl : `${recordingUrl}.mp3`;
+  const media = await fetch(mediaUrl, {
+    headers: { Authorization: `Basic ${basic}` },
+  });
+  if (!media.ok) {
+    console.error(
+      JSON.stringify({
+        message: `${label} recording fetch failed`,
+        status: media.status,
+        url: mediaUrl.slice(0, 200),
+      }),
+    );
+    return null;
+  }
+  return media;
+}
+
+function websocketSignatureUrls(requestUrl: string): string[] {
+  const wss = requestUrl.replace(/^http:/, "ws:").replace(/^https:/, "wss:");
+  const https = requestUrl.replace(/^ws:/, "http:").replace(/^wss:/, "https:");
+  return [...new Set([wss, https, requestUrl])];
+}
+
+export function twilioProvider(env: Env): TelephonyProvider {
+  const accountSid = env.TWILIO_ACCOUNT_SID?.trim() ?? "";
+  const authToken = env.TWILIO_AUTH_TOKEN?.trim() ?? "";
+  const restUrl = accountSid ? `https://api.twilio.com/2010-04-01/Accounts/${accountSid}` : null;
+  const basic = accountSid && authToken ? btoa(`${accountSid}:${authToken}`) : null;
+
+  const updateCall = (callSid: string, fields: Record<string, string>) =>
+    restUpdateCall(restUrl, basic, callSid, fields, "twilio");
+
+  return {
+    id: "twilio",
+    webhookPrefix: "/twilio",
+    publicOrigin(request) {
+      return configuredOrigin(env, "/twilio", request);
+    },
+    hasWebhookSecrets() {
+      return Boolean(authToken);
+    },
+    verifyWebhook(request, params) {
+      const signature = request.headers.get("X-Twilio-Signature") ?? "";
+      if (!signature || !authToken) {
+        return false;
+      }
+      try {
+        return twilio.validateRequest(authToken, signature, request.url, params);
+      } catch (error) {
+        console.error(
+          JSON.stringify({
+            message: "twilio signature validation threw",
+            error: error instanceof Error ? error.message : String(error),
+          }),
+        );
+        return false;
+      }
+    },
+    verifyWebSocket(request) {
+      const signature = request.headers.get("X-Twilio-Signature") ?? "";
+      if (!signature || !authToken) {
+        return false;
+      }
+      for (const url of websocketSignatureUrls(request.url)) {
+        try {
+          if (twilio.validateRequest(authToken, signature, url, {})) {
+            return true;
+          }
+        } catch (error) {
+          console.error(
+            JSON.stringify({
+              message: "conversation relay signature check threw",
+              error: error instanceof Error ? error.message : String(error),
+            }),
+          );
+        }
+      }
+      return false;
+    },
+    restUrl(path) {
+      return restUrl ? `${restUrl}${path.startsWith("/") ? path : `/${path}`}` : null;
+    },
+    basicAuth() {
+      return basic;
+    },
+    async issueVoiceToken(identity) {
+      const apiKey = env.TWILIO_API_KEY?.trim() ?? "";
+      const apiSecret = env.TWILIO_API_SECRET?.trim() ?? "";
+      const twimlAppSid = env.TWILIO_TWIML_APP_SID?.trim() ?? "";
+      if (!accountSid || !apiKey || !apiSecret || !twimlAppSid) {
+        return { error: "Voice token is not configured", status: 503 };
+      }
+      const AccessToken = twilio.jwt.AccessToken;
+      const pushCredentialSid = env.TWILIO_PUSH_CREDENTIAL_SID?.trim();
+      const voiceGrant = new AccessToken.VoiceGrant({
+        outgoingApplicationSid: twimlAppSid,
+        incomingAllow: true,
+        ...(pushCredentialSid ? { pushCredentialSid } : {}),
+      });
+      const token = new AccessToken(accountSid, apiKey, apiSecret, {
+        identity,
+        ttl: TOKEN_TTL_SEC,
+      });
+      token.addGrant(voiceGrant);
+      return { token: token.toJwt(), ttlSec: TOKEN_TTL_SEC, provider: "twilio" };
+    },
+    dialDeviceTwiml(origin, identity, parentCallSid) {
+      return dialClientTwimlXml(origin, identity, parentCallSid, "/twilio");
+    },
+    botTwiml(origin, callSid, greeting) {
+      return conversationRelayTwimlXml(origin, callSid, greeting);
+    },
+    updateCall,
+    hangupCall(callSid) {
+      return hangupViaRest(updateCall, callSid);
+    },
+    sendSms(to, body, from, statusCallbackUrl) {
+      return sendCompatibilitySms(restUrl, basic, from, to, body, statusCallbackUrl, "Twilio");
+    },
+    fetchRecording(recordingUrl) {
+      return fetchRecordingMedia(recordingUrl, basic, "twilio");
+    },
+  };
+}
+
+export function signalwireProvider(env: Env): TelephonyProvider {
+  const space = env.SIGNALWIRE_SPACE?.trim() ?? "";
+  const projectId = env.SIGNALWIRE_PROJECT_ID?.trim() ?? "";
+  const apiToken = env.SIGNALWIRE_API_TOKEN?.trim() ?? "";
+  const signingKey = env.SIGNALWIRE_SIGNING_KEY?.trim() || apiToken;
+  const restUrl =
+    space && projectId ? `https://${space}.signalwire.com/api/laml/2010-04-01/Accounts/${projectId}` : null;
+  const basic = projectId && apiToken ? btoa(`${projectId}:${apiToken}`) : null;
+  const prefix: WebhookPrefix = "/signalwire";
+
+  const updateCall = (callSid: string, fields: Record<string, string>) =>
+    restUpdateCall(restUrl, basic, callSid, fields, "signalwire");
+
+  function checkSignature(signature: string, url: string, params: Record<string, string>): boolean {
+    if (!signingKey || !signature) {
+      return false;
+    }
+    if (validateHmacSignature(signingKey, signature, url, params)) {
+      return true;
+    }
+    try {
+      return twilio.validateRequest(signingKey, signature, url, params);
+    } catch {
+      return false;
+    }
+  }
+
+  return {
+    id: "signalwire",
+    webhookPrefix: prefix,
+    publicOrigin(request) {
+      return configuredOrigin(env, prefix, request);
+    },
+    hasWebhookSecrets() {
+      return Boolean(signingKey);
+    },
+    verifyWebhook(request, params) {
+      const signature =
+        request.headers.get("X-SignalWire-Signature") ?? request.headers.get("X-Twilio-Signature") ?? "";
+      return checkSignature(signature, request.url, params);
+    },
+    verifyWebSocket(request) {
+      const signature =
+        request.headers.get("X-SignalWire-Signature") ?? request.headers.get("X-Twilio-Signature") ?? "";
+      if (!signature || !signingKey) {
+        return false;
+      }
+      for (const url of websocketSignatureUrls(request.url)) {
+        if (checkSignature(signature, url, {})) {
+          return true;
+        }
+      }
+      return false;
+    },
+    restUrl(path) {
+      return restUrl ? `${restUrl}${path.startsWith("/") ? path : `/${path}`}` : null;
+    },
+    basicAuth() {
+      return basic;
+    },
+    async issueVoiceToken(identity) {
+      if (!space || !projectId || !apiToken) {
+        return { error: "Voice token is not configured", status: 503 };
+      }
+      let response: Response;
+      try {
+        response = await fetch(`https://${space}.signalwire.com/api/fabric/subscribers/tokens`, {
+          method: "POST",
+          headers: {
+            Authorization: `Basic ${basic}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            reference: identity,
+            expire_at: Math.floor(Date.now() / 1000) + TOKEN_TTL_SEC,
+          }),
+        });
+      } catch {
+        return { error: "Could not reach SignalWire", status: 502 };
+      }
+      let payload: { token?: string; error?: string; message?: string } = {};
+      try {
+        payload = (await response.json()) as typeof payload;
+      } catch {
+        payload = {};
+      }
+      if (!response.ok || !payload.token) {
+        return {
+          error: clipError(payload.error || payload.message) ?? "Voice token is not configured",
+          status: response.ok ? 503 : response.status >= 500 ? 502 : 503,
+        };
+      }
+      return { token: payload.token, ttlSec: TOKEN_TTL_SEC, provider: "signalwire" };
+    },
+    dialDeviceTwiml(origin, identity, parentCallSid) {
+      const mode = env.SIGNALWIRE_DIAL?.trim().toLowerCase();
+      if (mode === "verto" && space) {
+        return dialVertoTwimlXml(origin, identity, space, prefix);
+      }
+      return dialClientTwimlXml(origin, identity, parentCallSid, prefix);
+    },
+    botTwiml() {
+      return null;
+    },
+    updateCall,
+    hangupCall(callSid) {
+      return hangupViaRest(updateCall, callSid);
+    },
+    sendSms(to, body, from, statusCallbackUrl) {
+      return sendCompatibilitySms(restUrl, basic, from, to, body, statusCallbackUrl, "SignalWire");
+    },
+    fetchRecording(recordingUrl) {
+      return fetchRecordingMedia(recordingUrl, basic, "signalwire");
+    },
+  };
+}

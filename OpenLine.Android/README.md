@@ -1,6 +1,8 @@
 # OpenLine Android
 
-Native household phone for the same Worker API as the web app. Audio uses the Twilio Voice Android SDK. Call control stays on the Worker: the first Answer is `POST /api/calls/:sid/answer`, then this phone accepts the Twilio leg that the Worker dials back to its client identity.
+Native household phone for the same Worker API as the web app. Call control stays on the Worker: the first Answer is `POST /api/calls/:sid/answer`, then this phone accepts the media leg the Worker dials back to its client identity.
+
+Audio is split by `GET /api/voice/token` `provider`. Twilio uses `com.twilio:voice-android` and FCM `CallInvite` (`twi_message_type`). SignalWire does **not** use the Twilio Voice SDK; it uses a Subscriber Access Token (SAT) and a Client hook. Household incoming chrome is already OpenLine (`/api/sync` + Telecom), not the carrier's ring. Pass `From` on outbound `Voice.connect`. Compose and the keypad include a line picker when Settings lists more than one household number.
 
 ## Sign in
 
@@ -26,13 +28,15 @@ While "Keep this phone ready for calls" is on, a foreground service polls `/api/
 
 Answer does three things, in order:
 
-1. Register this client with Twilio (`GET /api/voice/token`, then `Voice.register` on FCM) if it is not already registered.
+1. Register this client (`GET /api/voice/token`). Twilio then `Voice.register`s on FCM; SignalWire stores the SAT.
 2. `POST /api/calls/:sid/answer` with `X-OpenLine-Client`. A 409 means someone else won.
-3. Accept the Twilio `CallInvite` for this identity. That invite exists only after the Worker dials the winning client.
+3. Accept the media invite for this identity. Twilio: FCM `CallInvite` after the Worker Dials the winning client. SignalWire: Client invite while the app process is alive (locked-phone audio is the same class of problem as web).
 
-End call while ringing is `POST /api/calls/:sid/hangup`. Voicemail is `POST /api/calls/:sid/voicemail`. Outbound calls use `Voice.connect` with `To` set to an E.164 number, the same TwiML App path as the browser.
+End call while ringing is `POST /api/calls/:sid/hangup`. Voicemail is `POST /api/calls/:sid/voicemail`. Outbound calls pass `To` and `From` (the selected household line). Twilio uses the TwiML App path; SignalWire Fabric `dial()` records history via `POST /api/calls/outbound` when the Compatibility outbound webhook does not fire.
 
 ## Firebase and the Twilio push credential
+
+Skip FCM Voice credentials when `TELEPHONY_PROVIDER=signalwire`. SignalWire push is a separate credential if their Client SDK needs it. Keep `google-services.json` for Twilio.
 
 Twilio delivers the media-leg `CallInvite` only through FCM, and only if the voice token's `VoiceGrant` includes `pushCredentialSid`. Without that SID, Answer can claim the call and then the Dial times out with no audio.
 

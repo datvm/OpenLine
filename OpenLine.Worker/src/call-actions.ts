@@ -1,4 +1,3 @@
-import { conversationRelayTwimlXml } from "./conversation-relay";
 import {
   claimBotCall,
   claimRingingCall,
@@ -11,6 +10,7 @@ import {
   type CallRow,
   type ClientRow,
 } from "./db";
+import { fromEnv } from "./telephony";
 import {
   hangupTwilioCall,
   originOf,
@@ -280,6 +280,13 @@ export async function handCallToBot(
     return conflict(call, "Call is no longer ringing.");
   }
 
+  const user = await getUser(env.DB, actor.user_email);
+  const script = resolveAgentScript(user?.name ?? null, user?.agent_prompt ?? null);
+  const botTwiml = fromEnv(env).botTwiml(originOf(request, env), call.twilio_call_sid, script.greeting);
+  if (!botTwiml) {
+    return { status: 501, body: { error: "The assistant is not available on this telephony provider." } };
+  }
+
   const now = nowIso();
   const claimed = await claimBotCall(env.DB, call.twilio_call_sid, actor.user_email, actor.identity, now);
   if (!claimed) {
@@ -287,13 +294,7 @@ export async function handCallToBot(
     return conflict(current, "Call was already handled.");
   }
 
-  const user = await getUser(env.DB, actor.user_email);
-  const script = resolveAgentScript(user?.name ?? null, user?.agent_prompt ?? null);
-  const redirected = await replaceCallTwiml(
-    env,
-    call.twilio_call_sid,
-    conversationRelayTwimlXml(originOf(request, env), call.twilio_call_sid, script.greeting),
-  );
+  const redirected = await replaceCallTwiml(env, call.twilio_call_sid, botTwiml);
   if (!redirected) {
     const endedAt = nowIso();
     await transitionCall(env.DB, call.twilio_call_sid, ["bot"], "completed", {

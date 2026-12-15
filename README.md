@@ -1,6 +1,6 @@
 # OpenLine
 
-OpenLine is a self-hosted household phone: one Twilio number, shared SMS and call history, a web PWA, and optional Android. Multiple people and devices share a single line and inbox — receive and place calls, send SMS, and optionally let an AI assistant handle a call. It is generally runnable on Cloudflare Workers Free (D1 + R2; no Durable Objects). Cloudflare Access is login (passkeys on the web; Android types only the Worker URL, then Access passkey, then a Worker-issued app token). The Worker coordinates Twilio; human call audio stays on the device.
+OpenLine is a self-hosted household phone: Twilio **or** SignalWire (one provider at a time), several numbers on that provider, shared SMS and call history, a web PWA, and optional Android. Household members pick which line to call or SMS from. Multiple people and devices share one inbox per other party — receive and place calls, send SMS, and (Twilio only) optionally let an AI assistant handle a call. It is generally runnable on Cloudflare Workers Free (D1 + R2; no Durable Objects). Cloudflare Access is login (passkeys on the web; Android types only the Worker URL, then Access passkey, then a Worker-issued app token). The Worker coordinates the carrier; human call audio stays on the device.
 
 Worker setup, secrets, Access, and Twilio webhooks: [OpenLine.Worker/README.md](OpenLine.Worker/README.md). Android: [OpenLine.Android/README.md](OpenLine.Android/README.md).
 
@@ -8,7 +8,7 @@ Worker setup, secrets, Access, and Twilio webhooks: [OpenLine.Worker/README.md](
 
 | Path | Role |
 | --- | --- |
-| `OpenLine.Worker` | Cloudflare Worker. Twilio webhooks, D1, R2 voicemail, Web Push, Voice access tokens. |
+| `OpenLine.Worker` | Cloudflare Worker. Twilio or SignalWire webhooks, D1, R2 voicemail, Web Push, Voice access tokens. |
 | `OpenLine.WebClient` | Blazor WebAssembly PWA (Calls, Messages, Voicemail, Settings). |
 | `OpenLine.Android` | Optional native phone for the same Worker API. |
 
@@ -16,7 +16,7 @@ Worker setup, secrets, Access, and Twilio webhooks: [OpenLine.Worker/README.md](
 
 - Node.js 20+
 - .NET SDK 10
-- A Cloudflare account (Workers Free: D1 and R2) and a Twilio number, for anything beyond typecheck and publish
+- A Cloudflare account (Workers Free: D1 and R2) and a Twilio **or** SignalWire number, for anything beyond typecheck and publish
 
 ## Run locally
 
@@ -36,16 +36,16 @@ Blazor client (http://localhost:5298). In Development it calls the local Worker 
 dotnet run --project OpenLine.WebClient --launch-profile http
 ```
 
-Twilio cannot reach localhost unless you tunnel. Use a deployed Worker for real calls and SMS.
+Carriers cannot reach localhost unless you tunnel. Use a deployed Worker for real calls and SMS.
 
 ## Deploy your own
 
-This repo is a self-host template, not a hosted product. After you create D1, R2, Access, and Twilio credentials (Worker README):
+This repo is a self-host template, not a hosted product. After you create D1, R2, Access, and carrier credentials (Worker README):
 
-1. Set `TEAM_DOMAIN` and `POLICY_AUD` in `wrangler.jsonc` to your Access team domain and the **login** application audience (not the Twilio bypass app).
-2. Add Worker routes for `/api/*` and `/twilio/*` on the hostname you want (custom domain and/or `*.workers.dev`).
+1. Set `TEAM_DOMAIN` and `POLICY_AUD` in `wrangler.jsonc` to your Access team domain and the **login** application audience (not the webhook bypass app).
+2. Add Worker routes for `/api/*`, `/twilio/*`, and `/signalwire/*` on the hostname you want (custom domain and/or `*.workers.dev`). Keep `TELEPHONY_PROVIDER` as `twilio` until you cut over.
 3. Deploy the Worker, then publish the Blazor `wwwroot` to a Cloudflare Pages project. Point that project at the same hostname so the UI is same-origin with `/api`.
-4. Put Twilio voice and SMS webhooks on `https://your-worker.workers.dev/twilio/...` until Access bypass for `/twilio*` is proven on your custom domain, then switch them to `https://your-domain.example/twilio/...`.
+4. Put carrier voice and SMS webhooks on `https://your-worker.workers.dev/twilio/...` or `/signalwire/...` until Access bypass for that prefix is proven on your custom domain, then switch them to `https://your-domain.example/...`. Do not mix Twilio and SignalWire numbers in one household.
 
 Deploy steps, secrets, and webhook paths are in the [Worker README](OpenLine.Worker/README.md).
 
