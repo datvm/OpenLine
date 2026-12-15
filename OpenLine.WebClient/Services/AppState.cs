@@ -41,9 +41,14 @@ public sealed class AppState : IAsyncDisposable
     public VoiceClient Voice { get; }
 
     public MeDto? Me { get; private set; }
+    public bool IsOwner =>
+        Me?.IsOwner == true
+        || string.Equals(Me?.Role, "owner", StringComparison.OrdinalIgnoreCase);
     public string? ClientId { get; private set; }
     public string? ClientIdentity { get; private set; }
     public IReadOnlyList<ClientDto> Clients { get; private set; } = [];
+    public IReadOnlyList<HouseholdUserDto> HouseholdUsers { get; private set; } = [];
+    public OperatorConfigDto? Operator { get; private set; }
     public IReadOnlyList<NumberDto> Numbers { get; private set; } = [];
     public string? SelectedFrom { get; private set; }
     public string Provider =>
@@ -609,6 +614,60 @@ public sealed class AppState : IAsyncDisposable
             Clients = list.ToList();
             Notify();
         }
+    }
+
+    public async Task LoadOwnerAdminAsync()
+    {
+        if (!IsOwner)
+        {
+            HouseholdUsers = [];
+            Operator = null;
+            Notify();
+            return;
+        }
+
+        var users = await _api.GetUsersAsync();
+        if (users?.Users is { } list)
+            HouseholdUsers = list.ToList();
+
+        Operator = await _api.GetOperatorAsync();
+        Notify();
+    }
+
+    public async Task<HouseholdUserDto?> SetHouseholdRoleAsync(string email, string role)
+    {
+        ActionError = null;
+        var updated = await _api.SetUserRoleAsync(email, role);
+        if (updated is null)
+        {
+            ActionError = _api.LastError ?? "Could not update household role.";
+            Notify();
+            return null;
+        }
+
+        await LoadOwnerAdminAsync();
+        if (string.Equals(email, Me?.Email, StringComparison.OrdinalIgnoreCase) && Me is not null)
+            Me = Me with { Role = updated.Role, IsOwner = string.Equals(updated.Role, "owner", StringComparison.OrdinalIgnoreCase) };
+        Notify();
+        return updated;
+    }
+
+    public async Task<OperatorConfigDto?> SaveOperatorAsync(IReadOnlyDictionary<string, object> request)
+    {
+        ActionError = null;
+        var saved = await _api.SaveOperatorAsync(request);
+        if (saved is null)
+        {
+            ActionError = _api.LastError ?? "Could not save operator settings.";
+            Notify();
+            return null;
+        }
+
+        Operator = saved;
+        if (Me is not null && !string.IsNullOrWhiteSpace(saved.TelephonyProvider))
+            Me = Me with { Provider = saved.TelephonyProvider };
+        Notify();
+        return saved;
     }
 
     public async Task RevokeClientAsync(string id)

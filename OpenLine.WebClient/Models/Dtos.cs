@@ -1,3 +1,4 @@
+using System.Text.Json;
 using System.Text.Json.Serialization;
 
 namespace OpenLine.WebClient.Models;
@@ -12,7 +13,39 @@ public sealed record MeDto(
     string? HoldMusicUrl,
     string? AgentPrompt,
     string? Provider = null,
-    string? DefaultE164 = null);
+    string? DefaultE164 = null,
+    string? Role = null,
+    bool IsOwner = false);
+
+public sealed record HouseholdUserDto(string Email, string? Name, string Role, DateTimeOffset CreatedAt);
+
+public sealed record HouseholdUsersResponse(IReadOnlyList<HouseholdUserDto>? Users);
+
+public sealed record SetHouseholdUserRequest(string Email, string Role);
+
+public sealed record SetUserResult(HouseholdUserDto? User);
+
+/// <summary>
+/// GET/PUT /api/operator. Public fields arrive as strings, secrets only as <c>{field}Set</c> flags.
+/// </summary>
+public sealed class OperatorConfigDto
+{
+    public string? TelephonyProvider { get; set; }
+    public Dictionary<string, string>? Sources { get; set; }
+    public bool SecretKeyConfigured { get; set; }
+    public List<string>? UnreadableSecrets { get; set; }
+
+    [JsonExtensionData]
+    public Dictionary<string, JsonElement>? Fields { get; set; }
+
+    public string Value(string key) =>
+        Fields is not null && Fields.TryGetValue(key, out var value) && value.ValueKind == JsonValueKind.String
+            ? value.GetString() ?? string.Empty
+            : string.Empty;
+
+    public string Source(string key) =>
+        Sources is not null && Sources.TryGetValue(key, out var source) ? source : "unset";
+}
 
 public sealed record NumberDto(string E164, string? Label, bool IsDefault);
 

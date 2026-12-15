@@ -26,12 +26,13 @@
 			"/login/*"
 		]
 	},
-	// Replace database_id after: npx wrangler d1 create openline
+	// Per deployment: paste the id printed by `npx wrangler d1 create openline`,
+	// then run `npx wrangler d1 migrations apply openline --remote` before the first deploy.
 	"d1_databases": [
 		{
 			"binding": "DB",
 			"database_name": "openline",
-			"database_id": "ac34053c-9db7-4ac1-af5b-2aefe0e6737e",
+			"database_id": "REPLACE_WITH_D1_DATABASE_ID",
 			"migrations_dir": "migrations"
 		}
 	],
@@ -65,13 +66,16 @@
 			"zone_name": "lukevo.com"
 		}
 	],
+	// Only what verifies Cloudflare Access lives here. Carrier keys, VAPID, Gemini, the
+	// provider, and public origins are set by a household owner in web Settings (D1).
+	// Any of those names set here or as a Worker secret overrides D1 and locks the field.
+	// The one required secret is OPERATOR_SECRET_KEY (`npx wrangler secret put OPERATOR_SECRET_KEY`).
 	"vars": {
-		"POLICY_AUD": "02ffe05e1ad0911c688f78b2171cd6ab57696871837703a7a80bf9144b6291fd",
-		"TEAM_DOMAIN": "https://lukevo.cloudflareaccess.com",
-		"TELEPHONY_PROVIDER": "twilio",
-		// Twilio action/status URLs must hit a host Access does not challenge.
-		"TWILIO_PUBLIC_ORIGIN": "https://openline.lukevo.workers.dev",
-		"SIGNALWIRE_PUBLIC_ORIGIN": "https://openline.lukevo.workers.dev"
+		// Per deployment: the Audience (AUD) tag of the "OpenLine" login Access application.
+		// Recreating that application changes it. Until it is set, Access JWTs fail verification (401).
+		"POLICY_AUD": "REPLACE_WITH_OPENLINE_ACCESS_APP_AUD",
+		// Zero Trust team domain. It belongs to the account, not to an Access application.
+		"TEAM_DOMAIN": "https://lukevo.cloudflareaccess.com"
 	},
 	// Simulated Access identity for `wrangler dev`. Remove to test unauthenticated /api/*.
 	"access": {

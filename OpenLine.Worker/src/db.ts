@@ -1,3 +1,5 @@
+export type UserRole = "owner" | "member";
+
 export type UserRow = {
   email: string;
   name: string | null;
@@ -7,6 +9,7 @@ export type UserRow = {
   do_not_ring: number;
   ring_timeout_sec: number;
   created_at: string;
+  role: UserRole | string;
 };
 
 export type AppTokenRow = {
@@ -107,6 +110,8 @@ export type MeJson = {
   doNotRing: boolean;
   ringTimeoutSec: number;
   holdMusicUrl: string;
+  role: UserRole;
+  isOwner: boolean;
 };
 
 export type ClientJson = {
@@ -223,6 +228,7 @@ export const DEFAULT_HOLD_MUSIC_URL =
 export const HOLD_MUSIC_URL_MAX_LEN = 2048;
 
 export function toMe(row: UserRow, holdMusicUrl: string): MeJson {
+  const role = normalizeRole(row.role);
   return {
     email: row.email,
     name: row.name,
@@ -232,7 +238,107 @@ export function toMe(row: UserRow, holdMusicUrl: string): MeJson {
     ringTimeoutSec: row.ring_timeout_sec,
     holdMusicUrl,
     agentPrompt: row.agent_prompt,
+    role,
+    isOwner: role === "owner",
   };
+}
+
+export function normalizeRole(value: string | null | undefined): UserRole {
+  return value === "owner" ? "owner" : "member";
+}
+
+export function isOwner(row: Pick<UserRow, "role">): boolean {
+  return normalizeRole(row.role) === "owner";
+}
+
+const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+export function normalizeEmail(value: string): string {
+  return value.trim().toLowerCase();
+}
+
+export function isEmail(value: string): boolean {
+  return EMAIL_PATTERN.test(normalizeEmail(value));
+}
+
+export async function countOwners(db: D1Database): Promise<number> {
+  const row = await db.prepare(`SELECT COUNT(*) AS n FROM users WHERE role = 'owner'`).first<{ n: number }>();
+  return Number(row?.n ?? 0);
+}
+
+export async function listUsers(db: D1Database): Promise<UserRow[]> {
+  const result = await db
+    .prepare(
+      `SELECT * FROM users
+       ORDER BY CASE WHEN role = 'owner' THEN 0 ELSE 1 END, created_at ASC, email ASC`,
+    )
+    .all<UserRow>();
+  return result.results;
+}
+
+export type HouseholdUserJson = {
+  email: string;
+  name: string | null;
+  role: UserRole;
+  createdAt: string;
+};
+
+export function toHouseholdUser(row: UserRow): HouseholdUserJson {
+  return {
+    email: row.email,
+    name: row.name,
+    role: normalizeRole(row.role),
+    createdAt: row.created_at,
+  };
+}
+
+/** Synthetic users for Access service tokens whose name is not an email (see auth.ts). */
+export const SERVICE_TOKEN_EMAIL_DOMAIN = "@access-token.openline";
+
+export function isServiceTokenEmail(email: string): boolean {
+  return email.endsWith(SERVICE_TOKEN_EMAIL_DOMAIN);
+}
+
+export type SetRoleResult =
+  | { ok: true; user: UserRow }
+  | { ok: false; status: number; error: string };
+
+export async function setUserRole(db: D1Database, email: string, role: UserRole): Promise<SetRoleResult> {
+  const normalized = normalizeEmail(email);
+  if (!isEmail(normalized)) {
+    return { ok: false, status: 400, error: "Email is not valid." };
+  }
+  if (role === "owner" && isServiceTokenEmail(normalized)) {
+    return { ok: false, status: 400, error: "A service token cannot be an owner." };
+  }
+  let user = await getUser(db, normalized);
+  if (!user) {
+    user = await upsertUser(db, normalized, null);
+  }
+  if (normalizeRole(user.role) === role) {
+    return { ok: true, user };
+  }
+  if (role === "owner") {
+    await db.prepare(`UPDATE users SET role = 'owner' WHERE email = ?`).bind(normalized).run();
+  } else {
+    // One statement so two owners demoting each other at once cannot leave zero owners.
+    const result = await db
+      .prepare(
+        `UPDATE users SET role = 'member'
+         WHERE email = ? AND role = 'owner'
+           AND (SELECT COUNT(*) FROM users WHERE role = 'owner') > 1`,
+      )
+      .bind(normalized)
+      .run();
+    if ((result.meta.changes ?? 0) === 0) {
+      return { ok: false, status: 409, error: "At least one owner must remain." };
+    }
+  }
+  const updated = await getUser(db, normalized);
+  if (!updated) {
+    return { ok: false, status: 500, error: "Could not update role." };
+  }
+  return { ok: true, user: updated };
 }
 
 export function toClient(row: ClientRow): ClientJson {
@@ -355,17 +461,26 @@ export async function upsertUser(
   name?: string | null,
 ): Promise<UserRow> {
   const created = nowIso();
+  // The first real user to appear claims owner in the same statement that inserts them,
+  // so two simultaneous first logins cannot both become owner. Existing rows keep their role.
   await db
     .prepare(
-      `INSERT INTO users (email, name, created_at)
-       VALUES (?, ?, ?)
+      `INSERT INTO users (email, name, role, created_at)
+       VALUES (
+         ?1, ?2,
+         CASE
+           WHEN ?3 = 0 AND NOT EXISTS (SELECT 1 FROM users WHERE role = 'owner') THEN 'owner'
+           ELSE 'member'
+         END,
+         ?4
+       )
        ON CONFLICT(email) DO UPDATE SET
          name = CASE
            WHEN users.name IS NULL OR users.name = '' THEN COALESCE(excluded.name, users.name)
            ELSE users.name
          END`,
     )
-    .bind(email, name ?? null, created)
+    .bind(email, name ?? null, isServiceTokenEmail(email) ? 1 : 0, created)
     .run();
   const row = await db.prepare(`SELECT * FROM users WHERE email = ?`).bind(email).first<UserRow>();
   if (!row) {

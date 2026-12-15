@@ -24,24 +24,30 @@ import {
   insertClient,
   insertMessage,
   isE164,
+  isEmail,
+  isOwner,
   NUMBER_LABEL_MAX_LEN,
   listCalls,
   listClients,
   listConversations,
   listMessages,
+  listUsers,
   listVoicemails,
   markConversationRead,
   markVoicemailListened,
+  normalizeEmail,
   nowIso,
   revokeClient,
   saveClientPush,
   setClientVoiceActive,
   setHoldMusicUrl,
+  setUserRole,
   syncSince,
   toAgentTurn,
   toCall,
   toClient,
   toConversation,
+  toHouseholdUser,
   toMe,
   toMessage,
   toNumber,
@@ -49,8 +55,17 @@ import {
   updateUser,
   upsertConversation,
   replaceNumbers,
+  type UserRole,
   type UserRow,
 } from "./db";
+import {
+  loadOperatorState,
+  parseOperatorPatch,
+  planOperatorWrites,
+  saveOperatorWrites,
+  toOperatorPublic,
+  withOperatorConfig,
+} from "./operator";
 import { ensureNumbers, requireOutboundFrom } from "./numbers";
 import { fromEnv, isFabricAddress, prefixFromPath, providerForPrefix, providerIdOf } from "./telephony";
 import {
@@ -166,6 +181,24 @@ async function readJson<T>(request: Request): Promise<T> {
   return (await request.json()) as T;
 }
 
+async function mePayload(env: Env, user: UserRow) {
+  const holdMusicUrl = await getHoldMusicUrl(env.DB);
+  const numbers = await ensureNumbers(env);
+  const fallback = numbers.find((row) => row.is_default) ?? numbers[0];
+  return {
+    ...toMe(user, holdMusicUrl),
+    provider: providerIdOf(env),
+    defaultE164: fallback?.e164 ?? null,
+  };
+}
+
+function parseRole(value: unknown): UserRole | null {
+  if (value === "owner" || value === "member") {
+    return value;
+  }
+  return null;
+}
+
 async function handleTelephony(
   request: Request,
   env: Env,
@@ -230,6 +263,7 @@ async function handleApi(
   env: Env,
   ctx: ExecutionContext,
   path: string,
+  rawEnv: Env,
 ): Promise<Response> {
   if (request.method === "OPTIONS") {
     return corsPreflight(request);
@@ -254,14 +288,7 @@ async function handleApi(
     }
 
     if (method === "GET" && path === "/api/me") {
-      const holdMusicUrl = await getHoldMusicUrl(env.DB);
-      const numbers = await ensureNumbers(env);
-      const fallback = numbers.find((row) => row.is_default) ?? numbers[0];
-      return json(request, {
-        ...toMe(user, holdMusicUrl),
-        provider: providerIdOf(env),
-        defaultE164: fallback?.e164 ?? null,
-      });
+      return json(request, await mePayload(env, user));
     }
 
     if (method === "PUT" && path === "/api/me") {
@@ -322,14 +349,61 @@ async function handleApi(
         }
       }
       const updated = await updateUser(env.DB, user.email, patch);
-      const holdMusicUrl = await getHoldMusicUrl(env.DB);
-      const numbers = await ensureNumbers(env);
-      const fallback = numbers.find((row) => row.is_default) ?? numbers[0];
-      return json(request, {
-        ...toMe(updated, holdMusicUrl),
-        provider: providerIdOf(env),
-        defaultE164: fallback?.e164 ?? null,
-      });
+      return json(request, await mePayload(env, updated));
+    }
+
+    if (method === "GET" && path === "/api/users") {
+      if (!isOwner(user)) {
+        return json(request, { error: "Owner only." }, 403);
+      }
+      const users = await listUsers(env.DB);
+      return json(request, { users: users.map(toHouseholdUser) });
+    }
+
+    if (method === "PUT" && path === "/api/users") {
+      if (!isOwner(user)) {
+        return json(request, { error: "Owner only." }, 403);
+      }
+      const body = await readJson<{ email?: string; role?: string }>(request);
+      const email = typeof body.email === "string" ? normalizeEmail(body.email) : "";
+      if (!isEmail(email)) {
+        return json(request, { error: "Email is not valid." }, 400);
+      }
+      const role = parseRole(body.role);
+      if (!role) {
+        return json(request, { error: "role must be owner or member." }, 400);
+      }
+      const result = await setUserRole(env.DB, email, role);
+      if (!result.ok) {
+        return json(request, { error: result.error }, result.status);
+      }
+      return json(request, { user: toHouseholdUser(result.user) });
+    }
+
+    if (method === "GET" && path === "/api/operator") {
+      if (!isOwner(user)) {
+        return json(request, { error: "Owner only." }, 403);
+      }
+      return json(request, toOperatorPublic(rawEnv, await loadOperatorState(rawEnv, { fresh: true })));
+    }
+
+    if (method === "PUT" && path === "/api/operator") {
+      if (!isOwner(user)) {
+        return json(request, { error: "Owner only." }, 403);
+      }
+      const parsed = parseOperatorPatch(await readJson<unknown>(request));
+      if (!parsed.ok) {
+        return json(request, { error: parsed.error }, 400);
+      }
+      const planned = planOperatorWrites(parsed.patch);
+      if (!planned.ok) {
+        return json(request, { error: planned.error }, 400);
+      }
+      const saved = await saveOperatorWrites(rawEnv, planned.writes, user.email);
+      if (!saved.ok) {
+        return json(request, { error: saved.error }, saved.status);
+      }
+      return json(request, toOperatorPublic(rawEnv, await loadOperatorState(rawEnv, { fresh: true })));
     }
 
     if (method === "GET" && path === "/api/numbers") {
@@ -780,14 +854,15 @@ export default {
       if (request.method === "OPTIONS" && (path.startsWith("/api") || path.startsWith("/login"))) {
         return corsPreflight(request);
       }
+      const resolved = await withOperatorConfig(env);
       if (path.startsWith("/twilio/") || path.startsWith("/signalwire/")) {
-        return handleTelephony(request, env, ctx, path);
+        return handleTelephony(request, resolved, ctx, path);
       }
       if (APP_LOGIN_PATHS.has(path)) {
-        return handleAppLogin(request, env, ctx);
+        return handleAppLogin(request, resolved, ctx);
       }
       if (path.startsWith("/api/")) {
-        return handleApi(request, env, ctx, path);
+        return handleApi(request, resolved, ctx, path, env);
       }
       return json(request, { error: "Not found" }, 404);
     } catch (error) {
