@@ -25,7 +25,7 @@ Worker (API at `http://localhost:8787`, simulated Access user `dev@localhost`):
 ```bash
 cd OpenLine.Worker
 npm install
-cp .dev.vars.example .dev.vars   # fill in secrets; see the Worker README
+cp .dev.vars.example .dev.vars   # set OPERATOR_SECRET_KEY; see the Worker README
 npx wrangler d1 migrations apply openline --local
 npx wrangler dev
 ```
@@ -40,16 +40,16 @@ Carriers cannot reach localhost unless you tunnel. Use a deployed Worker for rea
 
 ## Deploy your own
 
-This repo is a self-host template, not a hosted product. After you create D1, R2, Access, and carrier credentials (Worker README):
+This repo is a self-host template, not a hosted product. The full procedure for a new Cloudflare account is **Fresh deploy** in the [Worker README](OpenLine.Worker/README.md#8-fresh-deploy). In short:
 
-1. Set `TEAM_DOMAIN` and `POLICY_AUD` in `wrangler.jsonc` to your Access team domain and the **login** application audience (not the webhook bypass app). Those stay wrangler secrets/vars — they verify Access. Access passkey/OTP has no Owner claim; the first web login becomes household owner (`users.role`).
-2. Add Worker routes for `/api/*`, `/twilio/*`, and `/signalwire/*` on the hostname you want (custom domain and/or `*.workers.dev`). Keep the provider as Twilio until you cut over.
-3. Deploy the Worker, then publish the Blazor `wwwroot` to a Cloudflare Pages project. Point that project at the same hostname so the UI is same-origin with `/api`.
-4. Sign in on the web as owner and fill **Settings → Operator settings** (Twilio/SignalWire keys, VAPID, Gemini). That config lives in D1. Wrangler secrets for those names are optional fallbacks. Do not expect this UI on Android.
+1. Create D1 (`npx wrangler d1 create openline`), paste its id into `wrangler.jsonc`, and apply the schema (`npx wrangler d1 migrations apply openline --remote`; one migration, `0001_initial.sql`, on an empty database).
+2. Create the Access login application and the webhook Bypass application. Put the login app's AUD in `wrangler.jsonc` `POLICY_AUD` and your team in `TEAM_DOMAIN`. Those are the only committed vars.
+3. Deploy the Worker, set its one required secret (`openssl rand -base64 32 | npx wrangler secret put OPERATOR_SECRET_KEY`), and publish the Blazor `wwwroot` to a Cloudflare Pages project on the same hostname.
+4. Sign in first: the first web login becomes household owner (`users.role`; Access has no Owner claim). Then fill **Settings → Operator settings** (provider, Twilio/SignalWire keys, VAPID, Gemini, public origin). That config lives in D1, secrets encrypted with `OPERATOR_SECRET_KEY`. Android has no operator UI.
 5. Put carrier voice and SMS webhooks on `https://your-worker.workers.dev/twilio/...` or `/signalwire/...` until Access bypass for that prefix is proven on your custom domain, then switch them to `https://your-domain.example/...`. Do not mix Twilio and SignalWire numbers in one household.
 
 Deploy steps, secrets, and webhook paths are in the [Worker README](OpenLine.Worker/README.md).
 
 ## CI
 
-GitHub Actions (`.github/workflows/ci.yml`) runs `npm run typecheck` in `OpenLine.Worker` and `dotnet publish` of `OpenLine.WebClient` on pull requests and pushes to `main`.
+GitHub Actions (`.github/workflows/ci.yml`) runs `npm run typecheck` and `npm test` in `OpenLine.Worker` and `dotnet publish` of `OpenLine.WebClient` on pull requests and pushes to `main`.

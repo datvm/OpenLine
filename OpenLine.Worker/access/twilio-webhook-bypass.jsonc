@@ -1,10 +1,10 @@
 // Access application that must be public for Twilio.
 // Wrangler cannot apply this. Save it in the dashboard (README section 4).
 // A PUT of the Access application replaces the whole app: keep the workers.dev
-// destination and the existing Bypass policy when adding the custom domain.
+// destination and send the existing app and policy ids (from the API) when adding
+// the custom domain.
 // Do not copy this app's aud into wrangler.jsonc vars.POLICY_AUD.
 {
-	"id": "369b6897-7afe-4ec5-b8b1-10d4e0d5e848",
 	"name": "OpenLine Twilio webhooks",
 	"type": "self_hosted",
 	"destinations": [
@@ -27,7 +27,6 @@
 	],
 	"policies": [
 		{
-			"id": "8194293e-dd6d-465e-922a-4df26b4998b6",
 			"precedence": 1,
 			"name": "Bypass Twilio webhooks",
 			"decision": "bypass",
