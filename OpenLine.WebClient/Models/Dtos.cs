@@ -1,3 +1,4 @@
+using System.Text.Json;
 using System.Text.Json.Serialization;
 
 namespace OpenLine.WebClient.Models;
@@ -24,54 +25,26 @@ public sealed record SetHouseholdUserRequest(string Email, string Role);
 
 public sealed record SetUserResult(HouseholdUserDto? User);
 
+/// <summary>
+/// GET/PUT /api/operator. Public fields arrive as strings, secrets only as <c>{field}Set</c> flags.
+/// </summary>
 public sealed class OperatorConfigDto
 {
     public string? TelephonyProvider { get; set; }
-    public string? TwilioAccountSid { get; set; }
-    public bool TwilioAuthTokenSet { get; set; }
-    public string? TwilioApiKey { get; set; }
-    public bool TwilioApiSecretSet { get; set; }
-    public string? TwilioTwimlAppSid { get; set; }
-    public string? TwilioPhoneNumber { get; set; }
-    public string? TwilioPublicOrigin { get; set; }
-    public string? TwilioPushCredentialSid { get; set; }
-    public string? SignalwireSpace { get; set; }
-    public string? SignalwireProjectId { get; set; }
-    public bool SignalwireApiTokenSet { get; set; }
-    public bool SignalwireSigningKeySet { get; set; }
-    public string? SignalwirePhoneNumber { get; set; }
-    public string? SignalwireApplicationSid { get; set; }
-    public string? SignalwirePublicOrigin { get; set; }
-    public string? SignalwireDial { get; set; }
-    public string? VapidPublicKey { get; set; }
-    public bool VapidPrivateKeySet { get; set; }
-    public string? VapidSubject { get; set; }
-    public bool GeminiApiKeySet { get; set; }
-}
+    public Dictionary<string, string>? Sources { get; set; }
+    public bool SecretKeyConfigured { get; set; }
+    public List<string>? UnreadableSecrets { get; set; }
 
-public sealed class OperatorSaveRequest
-{
-    public string? TelephonyProvider { get; set; }
-    public string? TwilioAccountSid { get; set; }
-    public string? TwilioAuthToken { get; set; }
-    public string? TwilioApiKey { get; set; }
-    public string? TwilioApiSecret { get; set; }
-    public string? TwilioTwimlAppSid { get; set; }
-    public string? TwilioPhoneNumber { get; set; }
-    public string? TwilioPublicOrigin { get; set; }
-    public string? TwilioPushCredentialSid { get; set; }
-    public string? SignalwireSpace { get; set; }
-    public string? SignalwireProjectId { get; set; }
-    public string? SignalwireApiToken { get; set; }
-    public string? SignalwireSigningKey { get; set; }
-    public string? SignalwirePhoneNumber { get; set; }
-    public string? SignalwireApplicationSid { get; set; }
-    public string? SignalwirePublicOrigin { get; set; }
-    public string? SignalwireDial { get; set; }
-    public string? VapidPublicKey { get; set; }
-    public string? VapidPrivateKey { get; set; }
-    public string? VapidSubject { get; set; }
-    public string? GeminiApiKey { get; set; }
+    [JsonExtensionData]
+    public Dictionary<string, JsonElement>? Fields { get; set; }
+
+    public string Value(string key) =>
+        Fields is not null && Fields.TryGetValue(key, out var value) && value.ValueKind == JsonValueKind.String
+            ? value.GetString() ?? string.Empty
+            : string.Empty;
+
+    public string Source(string key) =>
+        Sources is not null && Sources.TryGetValue(key, out var source) ? source : "unset";
 }
 
 public sealed record NumberDto(string E164, string? Label, bool IsDefault);

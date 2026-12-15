@@ -652,7 +652,7 @@ public sealed class AppState : IAsyncDisposable
         return updated;
     }
 
-    public async Task<OperatorConfigDto?> SaveOperatorAsync(OperatorSaveRequest request)
+    public async Task<OperatorConfigDto?> SaveOperatorAsync(IReadOnlyDictionary<string, object> request)
     {
         ActionError = null;
         var saved = await _api.SaveOperatorAsync(request);

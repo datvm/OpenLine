@@ -72,7 +72,7 @@ public sealed class ApiClient
     public Task<OperatorConfigDto?> GetOperatorAsync(CancellationToken ct = default) =>
         SendAsync<OperatorConfigDto>(HttpMethod.Get, "api/operator", ct: ct);
 
-    public Task<OperatorConfigDto?> SaveOperatorAsync(OperatorSaveRequest body, CancellationToken ct = default) =>
+    public Task<OperatorConfigDto?> SaveOperatorAsync(IReadOnlyDictionary<string, object> body, CancellationToken ct = default) =>
         SendAsync<OperatorConfigDto>(HttpMethod.Put, "api/operator", body, ct: ct);
 
     public Task<ClientDto?> RegisterClientAsync(string label, CancellationToken ct = default) =>
