@@ -1,291 +1,427 @@
-import { getSetting, isE164, setSetting } from "./db";
+import { isE164, nowIso } from "./db";
 
-export const OPERATOR_SETTING_KEY = "operator_json";
+const FIELDS = {
+  telephonyProvider: { env: "TELEPHONY_PROVIDER", secret: false },
+  twilioAccountSid: { env: "TWILIO_ACCOUNT_SID", secret: false },
+  twilioAuthToken: { env: "TWILIO_AUTH_TOKEN", secret: true },
+  twilioApiKey: { env: "TWILIO_API_KEY", secret: false },
+  twilioApiSecret: { env: "TWILIO_API_SECRET", secret: true },
+  twilioTwimlAppSid: { env: "TWILIO_TWIML_APP_SID", secret: false },
+  twilioPhoneNumber: { env: "TWILIO_PHONE_NUMBER", secret: false },
+  twilioPublicOrigin: { env: "TWILIO_PUBLIC_ORIGIN", secret: false },
+  twilioPushCredentialSid: { env: "TWILIO_PUSH_CREDENTIAL_SID", secret: false },
+  signalwireSpace: { env: "SIGNALWIRE_SPACE", secret: false },
+  signalwireProjectId: { env: "SIGNALWIRE_PROJECT_ID", secret: false },
+  signalwireApiToken: { env: "SIGNALWIRE_API_TOKEN", secret: true },
+  signalwireSigningKey: { env: "SIGNALWIRE_SIGNING_KEY", secret: true },
+  signalwirePhoneNumber: { env: "SIGNALWIRE_PHONE_NUMBER", secret: false },
+  signalwireApplicationSid: { env: "SIGNALWIRE_APPLICATION_SID", secret: false },
+  signalwirePublicOrigin: { env: "SIGNALWIRE_PUBLIC_ORIGIN", secret: false },
+  vapidPublicKey: { env: "VAPID_PUBLIC_KEY", secret: false },
+  vapidPrivateKey: { env: "VAPID_PRIVATE_KEY", secret: true },
+  vapidSubject: { env: "VAPID_SUBJECT", secret: false },
+  geminiApiKey: { env: "GEMINI_API_KEY", secret: true },
+} as const satisfies Record<string, { env: keyof Env; secret: boolean }>;
 
-export type OperatorStored = {
-  telephonyProvider?: string;
-  twilioAccountSid?: string;
-  twilioAuthToken?: string;
-  twilioApiKey?: string;
-  twilioApiSecret?: string;
-  twilioTwimlAppSid?: string;
-  twilioPhoneNumber?: string;
-  twilioPublicOrigin?: string;
-  twilioPushCredentialSid?: string;
-  signalwireSpace?: string;
-  signalwireProjectId?: string;
-  signalwireApiToken?: string;
-  signalwireSigningKey?: string;
-  signalwirePhoneNumber?: string;
-  signalwireApplicationSid?: string;
-  signalwirePublicOrigin?: string;
-  signalwireDial?: string;
-  vapidPublicKey?: string;
-  vapidPrivateKey?: string;
-  vapidSubject?: string;
-  geminiApiKey?: string;
+export type OperatorField = keyof typeof FIELDS;
+type OperatorEnvKey = (typeof FIELDS)[OperatorField]["env"];
+type SecretField = { [K in OperatorField]: (typeof FIELDS)[K]["secret"] extends true ? K : never }[OperatorField];
+type PublicField = Exclude<OperatorField, SecretField>;
+
+export const OPERATOR_FIELDS = Object.keys(FIELDS) as OperatorField[];
+
+export function isSecretField(field: OperatorField): field is SecretField {
+  return FIELDS[field].secret;
+}
+
+function isOperatorField(value: string): value is OperatorField {
+  return Object.prototype.hasOwnProperty.call(FIELDS, value);
+}
+
+/** Webhooks hit D1 for config at most this often per isolate. Other isolates see a save within this window. */
+export const OPERATOR_CACHE_TTL_MS = 30_000;
+export const OPERATOR_VALUE_MAX_LEN = 4096;
+/** `openssl rand -base64 32` is 44 characters. */
+export const OPERATOR_SECRET_KEY_MIN_LEN = 32;
+
+export type OperatorSource = "env" | "db" | "unset";
+
+export type OperatorState = {
+  values: Partial<Record<OperatorField, string>>;
+  /** Secret rows that exist in D1 but cannot be decrypted with the current OPERATOR_SECRET_KEY. */
+  unreadable: OperatorField[];
 };
 
-const FIELD_ENV = {
-  telephonyProvider: "TELEPHONY_PROVIDER",
-  twilioAccountSid: "TWILIO_ACCOUNT_SID",
-  twilioAuthToken: "TWILIO_AUTH_TOKEN",
-  twilioApiKey: "TWILIO_API_KEY",
-  twilioApiSecret: "TWILIO_API_SECRET",
-  twilioTwimlAppSid: "TWILIO_TWIML_APP_SID",
-  twilioPhoneNumber: "TWILIO_PHONE_NUMBER",
-  twilioPublicOrigin: "TWILIO_PUBLIC_ORIGIN",
-  twilioPushCredentialSid: "TWILIO_PUSH_CREDENTIAL_SID",
-  signalwireSpace: "SIGNALWIRE_SPACE",
-  signalwireProjectId: "SIGNALWIRE_PROJECT_ID",
-  signalwireApiToken: "SIGNALWIRE_API_TOKEN",
-  signalwireSigningKey: "SIGNALWIRE_SIGNING_KEY",
-  signalwirePhoneNumber: "SIGNALWIRE_PHONE_NUMBER",
-  signalwireApplicationSid: "SIGNALWIRE_APPLICATION_SID",
-  signalwirePublicOrigin: "SIGNALWIRE_PUBLIC_ORIGIN",
-  signalwireDial: "SIGNALWIRE_DIAL",
-  vapidPublicKey: "VAPID_PUBLIC_KEY",
-  vapidPrivateKey: "VAPID_PRIVATE_KEY",
-  vapidSubject: "VAPID_SUBJECT",
-  geminiApiKey: "GEMINI_API_KEY",
-} as const satisfies Record<keyof OperatorStored, keyof Env>;
+type PublicValues = { [K in PublicField]: string };
+type SecretFlags = { [K in SecretField as `${K}Set`]: boolean };
 
-type OperatorEnvKey = (typeof FIELD_ENV)[keyof typeof FIELD_ENV];
+export type OperatorPublic = PublicValues &
+  SecretFlags & {
+    sources: Record<OperatorField, OperatorSource>;
+    secretKeyConfigured: boolean;
+    unreadableSecrets: OperatorField[];
+  };
 
-const SECRET_FIELDS = new Set<keyof OperatorStored>([
-  "twilioAuthToken",
-  "twilioApiSecret",
-  "signalwireApiToken",
-  "signalwireSigningKey",
-  "vapidPrivateKey",
-  "geminiApiKey",
-]);
-
-const PUBLIC_FIELDS = (Object.keys(FIELD_ENV) as Array<keyof OperatorStored>).filter(
-  (field) => !SECRET_FIELDS.has(field),
-);
-
-export type OperatorPublic = {
-  telephonyProvider: string;
-  twilioAccountSid: string;
-  twilioAuthTokenSet: boolean;
-  twilioApiKey: string;
-  twilioApiSecretSet: boolean;
-  twilioTwimlAppSid: string;
-  twilioPhoneNumber: string;
-  twilioPublicOrigin: string;
-  twilioPushCredentialSid: string;
-  signalwireSpace: string;
-  signalwireProjectId: string;
-  signalwireApiTokenSet: boolean;
-  signalwireSigningKeySet: boolean;
-  signalwirePhoneNumber: string;
-  signalwireApplicationSid: string;
-  signalwirePublicOrigin: string;
-  signalwireDial: string;
-  vapidPublicKey: string;
-  vapidPrivateKeySet: boolean;
-  vapidSubject: string;
-  geminiApiKeySet: boolean;
+export type OperatorPatch = {
+  set: Partial<Record<OperatorField, string>>;
+  clear: OperatorField[];
 };
 
-export type OperatorPatch = Partial<Record<keyof OperatorStored, string | null>>;
+export type OperatorWrite = { field: OperatorField; value: string | null };
 
-function envString(env: Env, key: OperatorEnvKey): string {
+// ---------- encryption ----------
+
+const encoder = new TextEncoder();
+const decoder = new TextDecoder();
+let keyCache: { secret: string; key: Promise<CryptoKey> } | null = null;
+
+function toBase64(bytes: Uint8Array): string {
+  let binary = "";
+  for (const byte of bytes) {
+    binary += String.fromCharCode(byte);
+  }
+  return btoa(binary);
+}
+
+function fromBase64(value: string): Uint8Array {
+  const binary = atob(value);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes;
+}
+
+function secretKeyString(env: Env): string {
+  const raw = typeof env.OPERATOR_SECRET_KEY === "string" ? env.OPERATOR_SECRET_KEY.trim() : "";
+  return raw.length >= OPERATOR_SECRET_KEY_MIN_LEN ? raw : "";
+}
+
+export function hasOperatorSecretKey(env: Env): boolean {
+  return secretKeyString(env) !== "";
+}
+
+async function deriveKey(secret: string): Promise<CryptoKey> {
+  const material = await crypto.subtle.importKey("raw", encoder.encode(secret), "HKDF", false, ["deriveBits"]);
+  const bits = await crypto.subtle.deriveBits(
+    {
+      name: "HKDF",
+      hash: "SHA-256",
+      salt: encoder.encode("openline-operator-config"),
+      info: encoder.encode("aes-256-gcm v1"),
+    },
+    material,
+    256,
+  );
+  return crypto.subtle.importKey("raw", bits, { name: "AES-GCM" }, false, ["encrypt", "decrypt"]);
+}
+
+function operatorKey(env: Env): Promise<CryptoKey> | null {
+  const secret = secretKeyString(env);
+  if (!secret) {
+    return null;
+  }
+  if (keyCache?.secret !== secret) {
+    keyCache = { secret, key: deriveKey(secret) };
+  }
+  return keyCache.key;
+}
+
+/** `v1.<iv>.<ciphertext>`; the field name is bound as AAD so rows cannot be swapped between fields. */
+export async function encryptOperatorSecret(key: CryptoKey, field: OperatorField, plaintext: string): Promise<string> {
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const sealed = await crypto.subtle.encrypt(
+    { name: "AES-GCM", iv, additionalData: encoder.encode(field) },
+    key,
+    encoder.encode(plaintext),
+  );
+  return `v1.${toBase64(iv)}.${toBase64(new Uint8Array(sealed))}`;
+}
+
+export async function decryptOperatorSecret(key: CryptoKey, field: OperatorField, stored: string): Promise<string> {
+  const [version, iv, data] = stored.split(".");
+  if (version !== "v1" || !iv || !data) {
+    throw new Error("unknown operator secret format");
+  }
+  const opened = await crypto.subtle.decrypt(
+    { name: "AES-GCM", iv: fromBase64(iv), additionalData: encoder.encode(field) },
+    key,
+    fromBase64(data),
+  );
+  return decoder.decode(opened);
+}
+
+// ---------- load + cache ----------
+
+type CacheEntry = { at: number; secret: string; state: OperatorState };
+let stateCache: CacheEntry | null = null;
+
+export function clearOperatorCache(): void {
+  stateCache = null;
+}
+
+async function readOperatorState(env: Env): Promise<OperatorState> {
+  const result = await env.DB.prepare(`SELECT key, value, is_secret FROM operator_config`).all<{
+    key: string;
+    value: string;
+    is_secret: number;
+  }>();
+  const values: OperatorState["values"] = {};
+  const unreadable: OperatorField[] = [];
+  const keyPromise = operatorKey(env);
+  const key = keyPromise ? await keyPromise : null;
+  for (const row of result.results) {
+    if (!isOperatorField(row.key)) {
+      continue;
+    }
+    if (!isSecretField(row.key)) {
+      values[row.key] = row.value;
+      continue;
+    }
+    if (!key) {
+      unreadable.push(row.key);
+      continue;
+    }
+    try {
+      values[row.key] = await decryptOperatorSecret(key, row.key, row.value);
+    } catch {
+      unreadable.push(row.key);
+    }
+  }
+  if (unreadable.length > 0) {
+    console.error(
+      JSON.stringify({
+        message: "operator secrets unreadable; check OPERATOR_SECRET_KEY",
+        fields: unreadable,
+        keyConfigured: key !== null,
+      }),
+    );
+  }
+  return { values, unreadable };
+}
+
+export async function loadOperatorState(env: Env, options: { fresh?: boolean } = {}): Promise<OperatorState> {
+  const secret = secretKeyString(env);
+  const now = Date.now();
+  const cached = stateCache;
+  if (!options.fresh && cached && cached.secret === secret && now - cached.at < OPERATOR_CACHE_TTL_MS) {
+    return cached.state;
+  }
+  try {
+    const state = await readOperatorState(env);
+    stateCache = { at: now, secret, state };
+    return state;
+  } catch (error) {
+    if (cached && cached.secret === secret && !options.fresh) {
+      console.error(
+        JSON.stringify({
+          message: "operator config reload failed; serving cached copy",
+          error: error instanceof Error ? error.message : String(error),
+        }),
+      );
+      return cached.state;
+    }
+    throw error;
+  }
+}
+
+function envValue(env: Env, key: OperatorEnvKey): string {
   const value = env[key];
   return typeof value === "string" ? value.trim() : "";
 }
 
-function resolvedValue(stored: OperatorStored, env: Env, field: keyof OperatorStored): string {
-  const fromDb = stored[field]?.trim() ?? "";
-  if (fromDb) {
-    return fromDb;
+function sourceOf(env: Env, state: OperatorState, field: OperatorField): OperatorSource {
+  if (envValue(env, FIELDS[field].env)) {
+    return "env";
   }
-  return envString(env, FIELD_ENV[field]);
+  return state.values[field]?.trim() ? "db" : "unset";
 }
 
-export async function readOperatorStored(db: D1Database): Promise<OperatorStored> {
-  const raw = await getSetting(db, OPERATOR_SETTING_KEY);
-  if (!raw) {
-    return {};
-  }
-  try {
-    const parsed = JSON.parse(raw) as unknown;
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-      return {};
-    }
-    const stored: OperatorStored = {};
-    for (const field of Object.keys(FIELD_ENV) as Array<keyof OperatorStored>) {
-      const value = (parsed as Record<string, unknown>)[field];
-      if (typeof value === "string") {
-        stored[field] = value;
-      }
-    }
-    return stored;
-  } catch {
-    return {};
-  }
+function effective(env: Env, state: OperatorState, field: OperatorField): string {
+  return envValue(env, FIELDS[field].env) || state.values[field]?.trim() || "";
 }
 
-export async function writeOperatorStored(db: D1Database, stored: OperatorStored): Promise<void> {
-  await setSetting(db, OPERATOR_SETTING_KEY, JSON.stringify(stored));
-}
-
-export async function withOperatorSecrets(env: Env): Promise<Env> {
-  const stored = await readOperatorStored(env.DB);
+/** Worker env/secrets win; D1 fills only the names the Worker leaves empty. */
+export function applyOperatorState(env: Env, state: OperatorState): Env {
   const overlay: Partial<Record<OperatorEnvKey, string>> = {};
-  for (const field of Object.keys(FIELD_ENV) as Array<keyof OperatorStored>) {
-    const value = stored[field]?.trim();
-    if (value) {
-      overlay[FIELD_ENV[field]] = value;
+  for (const field of OPERATOR_FIELDS) {
+    const key = FIELDS[field].env;
+    if (envValue(env, key)) {
+      continue;
+    }
+    const stored = state.values[field]?.trim();
+    if (stored) {
+      overlay[key] = stored;
     }
   }
   return { ...env, ...overlay };
 }
 
-export function toOperatorPublic(env: Env, stored: OperatorStored): OperatorPublic {
-  return {
-    telephonyProvider: resolvedValue(stored, env, "telephonyProvider") || "twilio",
-    twilioAccountSid: resolvedValue(stored, env, "twilioAccountSid"),
-    twilioAuthTokenSet: Boolean(resolvedValue(stored, env, "twilioAuthToken")),
-    twilioApiKey: resolvedValue(stored, env, "twilioApiKey"),
-    twilioApiSecretSet: Boolean(resolvedValue(stored, env, "twilioApiSecret")),
-    twilioTwimlAppSid: resolvedValue(stored, env, "twilioTwimlAppSid"),
-    twilioPhoneNumber: resolvedValue(stored, env, "twilioPhoneNumber"),
-    twilioPublicOrigin: resolvedValue(stored, env, "twilioPublicOrigin"),
-    twilioPushCredentialSid: resolvedValue(stored, env, "twilioPushCredentialSid"),
-    signalwireSpace: resolvedValue(stored, env, "signalwireSpace"),
-    signalwireProjectId: resolvedValue(stored, env, "signalwireProjectId"),
-    signalwireApiTokenSet: Boolean(resolvedValue(stored, env, "signalwireApiToken")),
-    signalwireSigningKeySet: Boolean(resolvedValue(stored, env, "signalwireSigningKey")),
-    signalwirePhoneNumber: resolvedValue(stored, env, "signalwirePhoneNumber"),
-    signalwireApplicationSid: resolvedValue(stored, env, "signalwireApplicationSid"),
-    signalwirePublicOrigin: resolvedValue(stored, env, "signalwirePublicOrigin"),
-    signalwireDial: resolvedValue(stored, env, "signalwireDial"),
-    vapidPublicKey: resolvedValue(stored, env, "vapidPublicKey"),
-    vapidPrivateKeySet: Boolean(resolvedValue(stored, env, "vapidPrivateKey")),
-    vapidSubject: resolvedValue(stored, env, "vapidSubject"),
-    geminiApiKeySet: Boolean(resolvedValue(stored, env, "geminiApiKey")),
-  };
+export async function withOperatorConfig(env: Env): Promise<Env> {
+  return applyOperatorState(env, await loadOperatorState(env));
 }
 
-function parseHttpUrl(raw: string, label: string): { ok: true; value: string } | { ok: false; error: string } {
-  const trimmed = raw.trim();
-  if (!trimmed) {
-    return { ok: true, value: "" };
+export function toOperatorPublic(env: Env, state: OperatorState): OperatorPublic {
+  const out: Record<string, unknown> = {};
+  const sources = {} as Record<OperatorField, OperatorSource>;
+  for (const field of OPERATOR_FIELDS) {
+    sources[field] = sourceOf(env, state, field);
+    if (isSecretField(field)) {
+      out[`${field}Set`] = sources[field] !== "unset";
+    } else {
+      out[field] = effective(env, state, field);
+    }
   }
+  out.telephonyProvider = (out.telephonyProvider as string) || "twilio";
+  out.sources = sources;
+  out.secretKeyConfigured = hasOperatorSecretKey(env);
+  out.unreadableSecrets = state.unreadable;
+  return out as OperatorPublic;
+}
+
+// ---------- PUT ----------
+
+export function parseOperatorPatch(body: unknown): { ok: true; patch: OperatorPatch } | { ok: false; error: string } {
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
+    return { ok: false, error: "Invalid JSON" };
+  }
+  const record = body as Record<string, unknown>;
+  const patch: OperatorPatch = { set: {}, clear: [] };
+  for (const field of OPERATOR_FIELDS) {
+    const value = record[field];
+    if (value === undefined || value === null) {
+      continue;
+    }
+    if (typeof value !== "string") {
+      return { ok: false, error: `${field} must be a string.` };
+    }
+    if (value.length > OPERATOR_VALUE_MAX_LEN) {
+      return { ok: false, error: `${field} is too long.` };
+    }
+    patch.set[field] = value;
+  }
+  if (record.clear !== undefined && record.clear !== null) {
+    if (!Array.isArray(record.clear)) {
+      return { ok: false, error: "clear must be an array of field names." };
+    }
+    for (const name of record.clear) {
+      if (typeof name !== "string" || !isOperatorField(name)) {
+        return { ok: false, error: `Unknown field in clear: ${String(name)}` };
+      }
+      patch.clear.push(name);
+    }
+  }
+  return { ok: true, patch };
+}
+
+function normalizeOrigin(raw: string, label: string): { ok: true; value: string } | { ok: false; error: string } {
   let parsed: URL;
   try {
-    parsed = new URL(trimmed);
+    parsed = new URL(raw);
   } catch {
     return { ok: false, error: `${label} must be a valid http(s) URL.` };
   }
   if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
     return { ok: false, error: `${label} must be http or https.` };
   }
-  return { ok: true, value: parsed.href.replace(/\/$/, "") };
+  return { ok: true, value: parsed.origin };
 }
 
-export function applyOperatorPatch(
-  stored: OperatorStored,
-  patch: OperatorPatch,
-): { ok: true; stored: OperatorStored } | { ok: false; error: string } {
-  const next: OperatorStored = { ...stored };
-
-  if ("telephonyProvider" in patch && patch.telephonyProvider !== undefined && patch.telephonyProvider !== null) {
-    const value = patch.telephonyProvider.trim().toLowerCase();
+/**
+ * Blank public fields delete the row. Blank secrets keep the stored value; name a secret in
+ * `clear` to delete it.
+ */
+export function planOperatorWrites(patch: OperatorPatch): { ok: true; writes: OperatorWrite[] } | { ok: false; error: string } {
+  const writes = new Map<OperatorField, string | null>();
+  for (const field of OPERATOR_FIELDS) {
+    const raw = patch.set[field];
+    if (raw === undefined) {
+      continue;
+    }
+    const value = raw.trim();
     if (!value) {
-      delete next.telephonyProvider;
-    } else if (value === "twilio" || value === "signalwire") {
-      next.telephonyProvider = value;
-    } else {
-      return { ok: false, error: "Provider must be twilio or signalwire." };
+      if (!isSecretField(field)) {
+        writes.set(field, null);
+      }
+      continue;
+    }
+    switch (field) {
+      case "telephonyProvider": {
+        const provider = value.toLowerCase();
+        if (provider !== "twilio" && provider !== "signalwire") {
+          return { ok: false, error: "Provider must be twilio or signalwire." };
+        }
+        writes.set(field, provider);
+        break;
+      }
+      case "twilioPhoneNumber":
+      case "signalwirePhoneNumber":
+        if (!isE164(value)) {
+          return { ok: false, error: `${field === "twilioPhoneNumber" ? "Twilio" : "SignalWire"} number must be E.164.` };
+        }
+        writes.set(field, value);
+        break;
+      case "twilioPublicOrigin":
+      case "signalwirePublicOrigin": {
+        const origin = normalizeOrigin(value, field === "twilioPublicOrigin" ? "Twilio public origin" : "SignalWire public origin");
+        if (!origin.ok) {
+          return origin;
+        }
+        writes.set(field, origin.value);
+        break;
+      }
+      default:
+        writes.set(field, value);
     }
   }
-
-  for (const field of ["twilioPhoneNumber", "signalwirePhoneNumber"] as const) {
-    if (!(field in patch) || patch[field] === undefined || patch[field] === null) {
-      continue;
-    }
-    const value = patch[field]!.trim();
-    if (!value) {
-      delete next[field];
-      continue;
-    }
-    if (!isE164(value)) {
-      return { ok: false, error: `${field === "twilioPhoneNumber" ? "Twilio" : "SignalWire"} number must be E.164.` };
-    }
-    next[field] = value;
+  for (const field of patch.clear) {
+    writes.set(field, null);
   }
-
-  for (const field of ["twilioPublicOrigin", "signalwirePublicOrigin"] as const) {
-    if (!(field in patch) || patch[field] === undefined || patch[field] === null) {
-      continue;
-    }
-    const parsed = parseHttpUrl(patch[field]!, field === "twilioPublicOrigin" ? "Twilio public origin" : "SignalWire public origin");
-    if (!parsed.ok) {
-      return parsed;
-    }
-    if (!parsed.value) {
-      delete next[field];
-    } else {
-      next[field] = parsed.value;
-    }
-  }
-
-  const remainingPublic = PUBLIC_FIELDS.filter(
-    (field) =>
-      field !== "telephonyProvider" &&
-      field !== "twilioPhoneNumber" &&
-      field !== "signalwirePhoneNumber" &&
-      field !== "twilioPublicOrigin" &&
-      field !== "signalwirePublicOrigin",
-  );
-  for (const field of remainingPublic) {
-    if (!(field in patch) || patch[field] === undefined || patch[field] === null) {
-      continue;
-    }
-    const value = patch[field]!.trim();
-    if (!value) {
-      delete next[field];
-    } else {
-      next[field] = value;
-    }
-  }
-
-  for (const field of SECRET_FIELDS) {
-    if (!(field in patch) || patch[field] === undefined || patch[field] === null) {
-      continue;
-    }
-    const value = patch[field]!.trim();
-    if (!value) {
-      continue;
-    }
-    next[field] = value;
-  }
-
-  return { ok: true, stored: next };
+  return { ok: true, writes: [...writes].map(([field, value]) => ({ field, value })) };
 }
 
-export function parseOperatorPatch(body: unknown): { ok: true; patch: OperatorPatch } | { ok: false; error: string } {
-  if (!body || typeof body !== "object" || Array.isArray(body)) {
-    return { ok: false, error: "Invalid JSON" };
+export async function saveOperatorWrites(
+  env: Env,
+  writes: OperatorWrite[],
+  updatedBy: string,
+): Promise<{ ok: true } | { ok: false; status: number; error: string }> {
+  if (writes.length === 0) {
+    return { ok: true };
   }
-  const patch: OperatorPatch = {};
-  const record = body as Record<string, unknown>;
-  for (const field of Object.keys(FIELD_ENV) as Array<keyof OperatorStored>) {
-    if (!(field in record)) {
+  const needsKey = writes.some((write) => write.value !== null && isSecretField(write.field));
+  const keyPromise = operatorKey(env);
+  if (needsKey && !keyPromise) {
+    return {
+      ok: false,
+      status: 503,
+      error: "Set the OPERATOR_SECRET_KEY Worker secret (32+ characters) before saving secrets.",
+    };
+  }
+  const key = keyPromise ? await keyPromise : null;
+  const at = nowIso();
+  const statements: D1PreparedStatement[] = [];
+  for (const write of writes) {
+    if (write.value === null) {
+      statements.push(env.DB.prepare(`DELETE FROM operator_config WHERE key = ?`).bind(write.field));
       continue;
     }
-    const value = record[field];
-    if (value === null) {
-      patch[field] = null;
-      continue;
-    }
-    if (typeof value !== "string") {
-      return { ok: false, error: `${field} must be a string.` };
-    }
-    patch[field] = value;
+    const secret = isSecretField(write.field);
+    const stored = secret ? await encryptOperatorSecret(key!, write.field, write.value) : write.value;
+    statements.push(
+      env.DB
+        .prepare(
+          `INSERT INTO operator_config (key, value, is_secret, updated_at, updated_by)
+           VALUES (?, ?, ?, ?, ?)
+           ON CONFLICT(key) DO UPDATE SET
+             value = excluded.value,
+             is_secret = excluded.is_secret,
+             updated_at = excluded.updated_at,
+             updated_by = excluded.updated_by`,
+        )
+        .bind(write.field, stored, secret ? 1 : 0, at, updatedBy),
+    );
   }
-  return { ok: true, patch };
+  await env.DB.batch(statements);
+  clearOperatorCache();
+  return { ok: true };
 }

@@ -59,12 +59,12 @@ import {
   type UserRow,
 } from "./db";
 import {
-  applyOperatorPatch,
+  loadOperatorState,
   parseOperatorPatch,
-  readOperatorStored,
+  planOperatorWrites,
+  saveOperatorWrites,
   toOperatorPublic,
-  withOperatorSecrets,
-  writeOperatorStored,
+  withOperatorConfig,
 } from "./operator";
 import { ensureNumbers, requireOutboundFrom } from "./numbers";
 import { fromEnv, isFabricAddress, prefixFromPath, providerForPrefix, providerIdOf } from "./telephony";
@@ -263,6 +263,7 @@ async function handleApi(
   env: Env,
   ctx: ExecutionContext,
   path: string,
+  rawEnv: Env,
 ): Promise<Response> {
   if (request.method === "OPTIONS") {
     return corsPreflight(request);
@@ -383,8 +384,7 @@ async function handleApi(
       if (!isOwner(user)) {
         return json(request, { error: "Owner only." }, 403);
       }
-      const stored = await readOperatorStored(env.DB);
-      return json(request, toOperatorPublic(env, stored));
+      return json(request, toOperatorPublic(rawEnv, await loadOperatorState(rawEnv, { fresh: true })));
     }
 
     if (method === "PUT" && path === "/api/operator") {
@@ -395,14 +395,15 @@ async function handleApi(
       if (!parsed.ok) {
         return json(request, { error: parsed.error }, 400);
       }
-      const stored = await readOperatorStored(env.DB);
-      const applied = applyOperatorPatch(stored, parsed.patch);
-      if (!applied.ok) {
-        return json(request, { error: applied.error }, 400);
+      const planned = planOperatorWrites(parsed.patch);
+      if (!planned.ok) {
+        return json(request, { error: planned.error }, 400);
       }
-      await writeOperatorStored(env.DB, applied.stored);
-      const resolved = await withOperatorSecrets(env);
-      return json(request, toOperatorPublic(resolved, applied.stored));
+      const saved = await saveOperatorWrites(rawEnv, planned.writes, user.email);
+      if (!saved.ok) {
+        return json(request, { error: saved.error }, saved.status);
+      }
+      return json(request, toOperatorPublic(rawEnv, await loadOperatorState(rawEnv, { fresh: true })));
     }
 
     if (method === "GET" && path === "/api/numbers") {
@@ -853,7 +854,7 @@ export default {
       if (request.method === "OPTIONS" && (path.startsWith("/api") || path.startsWith("/login"))) {
         return corsPreflight(request);
       }
-      const resolved = await withOperatorSecrets(env);
+      const resolved = await withOperatorConfig(env);
       if (path.startsWith("/twilio/") || path.startsWith("/signalwire/")) {
         return handleTelephony(request, resolved, ctx, path);
       }
@@ -861,7 +862,7 @@ export default {
         return handleAppLogin(request, resolved, ctx);
       }
       if (path.startsWith("/api/")) {
-        return handleApi(request, resolved, ctx, path);
+        return handleApi(request, resolved, ctx, path, env);
       }
       return json(request, { error: "Not found" }, 404);
     } catch (error) {

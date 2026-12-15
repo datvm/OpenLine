@@ -1,5 +1,5 @@
 import { createRemoteJWKSet, jwtVerify } from "jose";
-import { findValidAppTokenByHash, sha256Hex, upsertUser, type UserRow } from "./db";
+import { findValidAppTokenByHash, SERVICE_TOKEN_EMAIL_DOMAIN, sha256Hex, upsertUser, type UserRow } from "./db";
 
 export const APP_TOKEN_PREFIX = "oln_";
 
@@ -53,7 +53,7 @@ function serviceTokenUser(record: Record<string, unknown> | null | undefined): A
     return { email: common.toLowerCase(), name: null };
   }
   const slug = common.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "") || "token";
-  return { email: `${slug}@access-token.openline`, name: common };
+  return { email: `${slug}${SERVICE_TOKEN_EMAIL_DOMAIN}`, name: common };
 }
 
 export function bearerToken(request: Request): string | null {

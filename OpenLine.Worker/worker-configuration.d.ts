@@ -23,7 +23,6 @@ interface __BaseEnv_Env {
 	SIGNALWIRE_PHONE_NUMBER?: string;
 	SIGNALWIRE_APPLICATION_SID?: string;
 	SIGNALWIRE_PUBLIC_ORIGIN?: string;
-	SIGNALWIRE_DIAL?: string;
 	VAPID_PUBLIC_KEY: string;
 	VAPID_PRIVATE_KEY: string;
 	VAPID_SUBJECT: string;
@@ -31,6 +30,8 @@ interface __BaseEnv_Env {
 	/** Optional household Access service token. Android receives it after passkey login so Access still in front of /api. */
 	ACCESS_CLIENT_ID?: string;
 	ACCESS_CLIENT_SECRET?: string;
+	/** Encrypts secret operator_config rows in D1 (AES-256-GCM via HKDF). 32+ characters, e.g. `openssl rand -base64 32`. */
+	OPERATOR_SECRET_KEY?: string;
 }
 declare namespace Cloudflare {
 	interface GlobalProps {
