@@ -56,6 +56,25 @@ public sealed class ApiClient
     public Task<MeDto?> UpdateMeAsync(UpdateMeRequest body, CancellationToken ct = default) =>
         SendAsync<MeDto>(HttpMethod.Put, "api/me", body, ct: ct);
 
+    public Task<HouseholdUsersResponse?> GetUsersAsync(CancellationToken ct = default) =>
+        SendAsync<HouseholdUsersResponse>(HttpMethod.Get, "api/users", ct: ct);
+
+    public async Task<HouseholdUserDto?> SetUserRoleAsync(string email, string role, CancellationToken ct = default)
+    {
+        var result = await SendAsync<SetUserResult>(
+            HttpMethod.Put,
+            "api/users",
+            new SetHouseholdUserRequest(email, role),
+            ct: ct);
+        return result?.User;
+    }
+
+    public Task<OperatorConfigDto?> GetOperatorAsync(CancellationToken ct = default) =>
+        SendAsync<OperatorConfigDto>(HttpMethod.Get, "api/operator", ct: ct);
+
+    public Task<OperatorConfigDto?> SaveOperatorAsync(OperatorSaveRequest body, CancellationToken ct = default) =>
+        SendAsync<OperatorConfigDto>(HttpMethod.Put, "api/operator", body, ct: ct);
+
     public Task<ClientDto?> RegisterClientAsync(string label, CancellationToken ct = default) =>
         SendAsync<ClientDto>(HttpMethod.Post, "api/clients", new RegisterClientRequest(label), ct: ct);
 
@@ -289,10 +308,10 @@ public sealed class ApiClient
             using var response = await _http.SendAsync(request, ct);
             if (response.IsSuccessStatusCode)
             {
+                LastError = null;
                 if (core || Unreachable)
                 {
                     Unreachable = false;
-                    LastError = null;
                     StatusChanged?.Invoke();
                 }
 
@@ -306,8 +325,13 @@ public sealed class ApiClient
                 return JsonSerializer.Deserialize<T>(text, Json);
             }
 
+            var errorText = await response.Content.ReadAsStringAsync(ct);
+            LastError = TryReadError(errorText) ?? $"Request failed ({(int)response.StatusCode}).";
+
             if (core || (int)response.StatusCode >= 500)
                 SetUnreachable();
+            else
+                StatusChanged?.Invoke();
 
             return default;
         }

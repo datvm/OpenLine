@@ -60,6 +60,20 @@ h2 {
     margin: 0 0 0.6rem;
 }
 
+h3 {
+    font-size: 0.85rem;
+    margin: 0.4rem 0 0;
+}
+
+select {
+    width: 100%;
+    border: 1px solid var(--line);
+    background: var(--surface);
+    color: inherit;
+    padding: 0.45rem 0.55rem;
+    border-radius: var(--radius);
+}
+
 p {
     margin: 0 0 0.75rem;
 }

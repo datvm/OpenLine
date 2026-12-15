@@ -1,3 +1,5 @@
+# Optional local fallbacks. Production owners set the same fields in web Settings
+# (D1). TEAM_DOMAIN and POLICY_AUD stay in wrangler.jsonc vars — not here.
 TWILIO_ACCOUNT_SID=
 TWILIO_AUTH_TOKEN=
 TWILIO_API_KEY=

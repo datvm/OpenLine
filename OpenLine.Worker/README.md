@@ -38,56 +38,60 @@ npx wrangler r2 bucket create openline-voicemail
 
 The Worker binding is `VOICEMAIL` → bucket `openline-voicemail` (already in `wrangler.jsonc`).
 
-## 3. Secrets
+## 3. Secrets and operator config
 
-Do **not** commit secrets. Put them in `.dev.vars` for local `wrangler dev` (see `.dev.vars.example`) and as Worker secrets in production:
+Do **not** commit secrets. **Stay in wrangler** only the values that verify Cloudflare Access itself (and the optional Android Access service token). Carrier keys, VAPID, Gemini, provider choice, and public origins belong in **D1**. The household owner sets them on the **web** Settings page (`GET`/`PUT /api/operator`). The Android app does not include that UI.
+
+Access passkey and email OTP JWTs have **no Owner claim**. Owner is `users.role` in D1: the first authenticated household user becomes owner; owners can add or remove owners; at least one owner must remain.
+
+Wrangler env / `.dev.vars` is a **fallback** until a field is saved in D1 (existing deploys keep working). A non-empty D1 value wins.
+
+### Stay in wrangler (Worker identity)
+
+Set these in `wrangler.jsonc` `vars` (or secrets if you prefer not to commit the audience):
+
+| Name | Where | Notes |
+| --- | --- | --- |
+| `TEAM_DOMAIN` | `vars` | `https://<your-team>.cloudflareaccess.com`. JWT issuer + JWKS host. |
+| `POLICY_AUD` | `vars` | Login application audience (not a bypass app). |
+| `ACCESS_CLIENT_ID` / `ACCESS_CLIENT_SECRET` | secrets | Optional household Access **service token** so Android can call `/api` while Access still protects it. Not an owner JWT claim. Skip if you Bypass `/api*`. |
 
 ```bash
-npx wrangler secret put TWILIO_ACCOUNT_SID
-npx wrangler secret put TWILIO_AUTH_TOKEN
-npx wrangler secret put TWILIO_API_KEY
-npx wrangler secret put TWILIO_API_SECRET
-npx wrangler secret put TWILIO_TWIML_APP_SID
-npx wrangler secret put TWILIO_PHONE_NUMBER
-npx wrangler secret put TWILIO_PUSH_CREDENTIAL_SID
-# SignalWire only when TELEPHONY_PROVIDER=signalwire (Twilio secrets stay in place):
-npx wrangler secret put SIGNALWIRE_SPACE
-npx wrangler secret put SIGNALWIRE_PROJECT_ID
-npx wrangler secret put SIGNALWIRE_API_TOKEN
-npx wrangler secret put SIGNALWIRE_SIGNING_KEY
-npx wrangler secret put SIGNALWIRE_PHONE_NUMBER
-npx wrangler secret put SIGNALWIRE_APPLICATION_SID
-npx wrangler secret put VAPID_PUBLIC_KEY
-npx wrangler secret put VAPID_PRIVATE_KEY
-npx wrangler secret put VAPID_SUBJECT
-npx wrangler secret put GEMINI_API_KEY
 # Optional: household Access service token so Android passkey login can call /api
 # while Access still protects it. See Android passkey login below.
 npx wrangler secret put ACCESS_CLIENT_ID
 npx wrangler secret put ACCESS_CLIENT_SECRET
 ```
 
-| Secret | Notes |
+### Live in D1 (owner web Settings)
+
+Configure these in **Settings → Operator settings** after the first web login. You may still put the same names in `.dev.vars` for local `wrangler dev` (see `.dev.vars.example`) or as Worker secrets as a bootstrap fallback:
+
+| Field | Notes |
 | --- | --- |
+| Telephony provider | `twilio` (default) or `signalwire`. One household provider. |
 | `TWILIO_ACCOUNT_SID` | `ACxxxxxxxx` |
-| `TWILIO_AUTH_TOKEN` | Account auth token (webhook signatures + REST) |
+| `TWILIO_AUTH_TOKEN` | Account auth token (webhook signatures + REST). Never returned to the client. |
 | `TWILIO_API_KEY` / `TWILIO_API_SECRET` | API Key SID + secret used to sign Voice Access Tokens |
 | `TWILIO_TWIML_APP_SID` | TwiML App SID (`APxxxxxxxx`) whose Voice URL is `/twilio/voice/outbound` |
-| `TWILIO_PHONE_NUMBER` | E.164 bootstrap default while `TELEPHONY_PROVIDER=twilio` if the `numbers` table is empty |
-| `TWILIO_PUSH_CREDENTIAL_SID` | Twilio Push Credential SID (`CRxxxxxxxx`) for Android FCM CallInvites. Optional for the browser. See `OpenLine.Android/README.md`. |
+| `TWILIO_PHONE_NUMBER` | E.164 bootstrap default while the provider is Twilio if the `numbers` table is empty |
+| `TWILIO_PUSH_CREDENTIAL_SID` | Twilio Push Credential SID (`CRxxxxxxxx`) for Android FCM CallInvites. Optional for the browser. |
+| `TWILIO_PUBLIC_ORIGIN` | Host for Twilio action/status URLs (workers.dev until Access bypass is proven) |
 | `SIGNALWIRE_SPACE` | Space subdomain, e.g. `example` → `example.signalwire.com` |
 | `SIGNALWIRE_PROJECT_ID` | Compatibility AccountSid / Project ID |
-| `SIGNALWIRE_API_TOKEN` | REST Basic password. Never send this to a client. |
+| `SIGNALWIRE_API_TOKEN` | REST Basic password. Never sent to a client. |
 | `SIGNALWIRE_SIGNING_KEY` | Webhook HMAC (`X-SignalWire-Signature`). Dashboard **signing key**; do not assume it equals the API token |
-| `SIGNALWIRE_PHONE_NUMBER` | E.164 bootstrap default while `TELEPHONY_PROVIDER=signalwire` if `numbers` is empty |
+| `SIGNALWIRE_PHONE_NUMBER` | E.164 bootstrap default while SignalWire is active if `numbers` is empty |
 | `SIGNALWIRE_APPLICATION_SID` | Compatibility Application whose Voice URL is `/signalwire/voice/outbound` (if you use that pattern) |
-
-`TELEPHONY_PROVIDER` is a wrangler **var** (`twilio` default, or `signalwire`), not a secret. `TWILIO_PUBLIC_ORIGIN` and `SIGNALWIRE_PUBLIC_ORIGIN` are vars used to build action/status URLs (workers.dev until Access bypass is proven). Env `*_PHONE_NUMBER` is bootstrap + fallback, not the live list — operators add lines in Settings (`GET`/`PUT /api/numbers`).
+| `SIGNALWIRE_PUBLIC_ORIGIN` | Host for SignalWire action/status URLs |
 | `VAPID_PUBLIC_KEY` | URL-safe base64 uncompressed P-256 public key (65 bytes) |
-| `VAPID_PRIVATE_KEY` | URL-safe base64 32-byte private scalar (`d`) |
+| `VAPID_PRIVATE_KEY` | URL-safe base64 32-byte private scalar (`d`). Never returned to the client. |
 | `VAPID_SUBJECT` | `mailto:you@example.com` |
 | `GEMINI_API_KEY` | Google AI Studio key. Text replies only. Twilio speaks and listens. |
-| `ACCESS_CLIENT_ID` / `ACCESS_CLIENT_SECRET` | Optional. One household Access **service token** (do not name it with an email). After passkey login the Android app stores these so Access in front of `/api` lets the phone through. The Worker-issued app token is still the household user. Skip both if you Bypass `/api*` (Android passkey section). |
+
+Household lines (`GET`/`PUT /api/numbers`) stay a separate list. Env `*_PHONE_NUMBER` is bootstrap + fallback, not the live list.
+
+Optional wrangler **vars** (`TELEPHONY_PROVIDER`, `TWILIO_PUBLIC_ORIGIN`, `SIGNALWIRE_PUBLIC_ORIGIN`) remain fallbacks until the owner saves Operator settings.
 
 Generate VAPID keys (any Web Push VAPID generator is fine), for example:
 
@@ -121,7 +125,7 @@ Create Access applications on your team (`https://<your-team>.cloudflareaccess.c
 
 Set `vars.POLICY_AUD` in `wrangler.jsonc` to the **OpenLine** (login) application's audience. Do not copy the bypass application's audience into `POLICY_AUD`. Set `TEAM_DOMAIN` to `https://<your-team>.cloudflareaccess.com`.
 
-The Worker prefers a Worker-issued Android app token (`Authorization: Bearer oln_…`) when present, then `ctx.access.getIdentity()` for the signed-in email, then `Cf-Access-Jwt-Assertion` or the `CF_Authorization` cookie, verified with `POLICY_AUD` and `TEAM_DOMAIN`. Users upsert on first seen. `/twilio/*` and `/signalwire/*` never call that check. `wrangler.jsonc` includes `access.dev` so `wrangler dev` simulates `dev@localhost`. Remove that block to test unauthenticated 401s.
+The Worker prefers a Worker-issued Android app token (`Authorization: Bearer oln_…`) when present, then `ctx.access.getIdentity()` for the signed-in email, then `Cf-Access-Jwt-Assertion` or the `CF_Authorization` cookie, verified with `POLICY_AUD` and `TEAM_DOMAIN`. Access passkey / one-time PIN tokens include `aud`, `email`, `iss`, `sub`, and related identity fields — **not** an Owner claim. Users upsert on first seen. The first user gets `users.role = owner`; later users are `member`. Owners manage roles and operator config on the web client (`GET`/`PUT /api/users`, `GET`/`PUT /api/operator`). `/twilio/*` and `/signalwire/*` never call that check. `wrangler.jsonc` includes `access.dev` so `wrangler dev` simulates `dev@localhost` (that local user becomes owner on first request). Remove that block to test unauthenticated 401s.
 
 ### Android passkey login
 
@@ -304,13 +308,13 @@ npx wrangler d1 migrations apply openline --remote
 
 R2 bucket `openline-voicemail` is created automatically on first deploy if missing (`r2_buckets` in `wrangler.jsonc`). Enable R2 in the dashboard if bucket creation fails with error `10042`.
 
-Secrets (production Worker). Confirm names before cutover. Run `secret put` only for a name that is missing (section 3). `secret put` overwrites a secret that is already set:
+Operator config (production). After deploy, sign in on the web as the first user (owner) and fill **Settings → Operator settings**. Wrangler secrets for Twilio/VAPID/Gemini are optional fallbacks; D1 wins once saved. Confirm Access vars (`TEAM_DOMAIN`, `POLICY_AUD`) in `wrangler.jsonc`. Optional Access service token for Android path A:
 
 ```bash
 npx wrangler secret list
 ```
 
-Required names while Twilio is active: `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_API_KEY`, `TWILIO_API_SECRET`, `TWILIO_TWIML_APP_SID`, `TWILIO_PHONE_NUMBER`, `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT`, `GEMINI_API_KEY`. Optional: `TWILIO_PUSH_CREDENTIAL_SID` (Android FCM), `ACCESS_CLIENT_ID` / `ACCESS_CLIENT_SECRET` (Android passkey while Access still protects `/api`). SignalWire names in section 3 stay unset until you cut over. Missing **active-provider** secrets return 503 on tokens/SMS/REST, not a crash on `/api/me`.
+Required **in effect** while Twilio is active (D1 operator config or wrangler fallback): `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_API_KEY`, `TWILIO_API_SECRET`, `TWILIO_TWIML_APP_SID`, `TWILIO_PHONE_NUMBER`, `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT`, `GEMINI_API_KEY`. Optional: `TWILIO_PUSH_CREDENTIAL_SID` (Android FCM), `ACCESS_CLIENT_ID` / `ACCESS_CLIENT_SECRET` (wrangler only; Android passkey while Access still protects `/api`). SignalWire fields stay unset until you cut over. Missing **active-provider** secrets return 503 on tokens/SMS/REST, not a crash on `/api/me`.
 
 Ship Worker + UI:
 
@@ -341,7 +345,10 @@ Confirm `observability.enabled` and `observability.traces.enabled` remain `true`
 | --- | --- | --- |
 | GET | `/login/app` | Access passkey login for Android. Mints a long-lived app token and redirects to `openline://auth`. Same handler as `/api/app-login`. |
 | POST | `/api/logout` | Revokes the `Authorization: Bearer` app token (no-op for cookie/service-token sessions) |
-| GET/PUT | `/api/me` | Profile + `agentPrompt` + notify / DND / ring timeout / household `holdMusicUrl` + `provider` + `defaultE164` |
+| GET/PUT | `/api/me` | Profile + `agentPrompt` + notify / DND / ring timeout / household `holdMusicUrl` + `provider` + `defaultE164` + `role` / `isOwner` |
+| GET | `/api/users` | Owner only. Household members `{ users: [{ email, name, role, createdAt }] }` |
+| PUT | `/api/users` | Owner only. `{ email, role: "owner" \| "member" }`. Creates the user if needed. 409 if it would leave zero owners |
+| GET/PUT | `/api/operator` | Owner only, web Settings. D1 carrier / VAPID / Gemini config. GET never returns secret values (`*Set` flags). Blank secret on PUT keeps the stored value |
 | GET/PUT | `/api/numbers` | Household lines `{ provider, defaultE164, numbers: [{ e164, label, isDefault }] }`. PUT replaces the list; exactly one default |
 | POST/GET | `/api/clients` | Register / list household clients |
 | DELETE | `/api/clients/:id` | Revoke (`revoked_at`) |
@@ -377,10 +384,10 @@ Never delete Twilio config. Rolling back is `TELEPHONY_PROVIDER=twilio` plus Twi
 
 1. Ship the adapter with default `twilio`. Existing production does not move. Seed `numbers` from `TWILIO_PHONE_NUMBER`.
 2. Create a SignalWire Space, project token, signing key, number(s), Compatibility Application (`VoiceUrl` = `/signalwire/voice/outbound`).
-3. Put SignalWire secrets on the Worker. Leave Twilio secrets in place.
+3. Put SignalWire secrets in Operator settings (D1). Leave Twilio config in place.
 4. Bypass + curl-prove `/signalwire/voice/incoming` on workers.dev, then the custom domain.
 5. Point **every** SignalWire number at the same `/signalwire/…` URLs. Place a test inbound/outbound/SMS/voicemail.
-6. Set `TELEPHONY_PROVIDER=signalwire` in wrangler vars. Add lines in Settings (or let inbound upsert). Clients pick up `provider` on the next token (reload web; Android re-register).
+6. Set the operator provider to SignalWire in web Settings (or wrangler `TELEPHONY_PROVIDER` as fallback). Add lines in Settings (or let inbound upsert). Clients pick up `provider` on the next token (reload web; Android re-register).
 7. Extra lines: buy/port on SignalWire, same webhooks, add in Settings, pick From on compose/keypad.
 8. Keep the Twilio number parked or cancel later. No SID backfill. In-flight Twilio CallSids stay on `calls.provider=twilio` so hangup/recording/park timeout keep using Twilio REST even after `TELEPHONY_PROVIDER=signalwire`. SignalWire webhooks require `SIGNALWIRE_SIGNING_KEY` (the API token is not a fallback).
 

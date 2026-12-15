@@ -13,7 +13,7 @@ There is no app password. Household members type **only** the OpenLine address (
 3. Cloudflare Access asks for your passkey (household email). After that, the Worker mints a long-lived app token and returns to the app (`openline://auth`).
 4. The app stores that token and uses `Authorization: Bearer` on `/api` (including background poll/ring). It does **not** keep you signed in with the short-lived Access cookie from the tab.
 
-The Worker maps the Access email to the same household user as the web app. You should not paste Access service tokens.
+The Worker maps the Access email to the same household user as the web app. You should not paste Access service tokens. Carrier keys, VAPID, Gemini, and who is an owner are configured on the **web** Settings page by a household owner (first signed-in user, not an Access JWT claim). This Android client does not include that operator UI.
 
 The operator still has to let `/api` through after that tab closes. Either:
 

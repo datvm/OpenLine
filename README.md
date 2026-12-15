@@ -42,10 +42,11 @@ Carriers cannot reach localhost unless you tunnel. Use a deployed Worker for rea
 
 This repo is a self-host template, not a hosted product. After you create D1, R2, Access, and carrier credentials (Worker README):
 
-1. Set `TEAM_DOMAIN` and `POLICY_AUD` in `wrangler.jsonc` to your Access team domain and the **login** application audience (not the webhook bypass app).
-2. Add Worker routes for `/api/*`, `/twilio/*`, and `/signalwire/*` on the hostname you want (custom domain and/or `*.workers.dev`). Keep `TELEPHONY_PROVIDER` as `twilio` until you cut over.
+1. Set `TEAM_DOMAIN` and `POLICY_AUD` in `wrangler.jsonc` to your Access team domain and the **login** application audience (not the webhook bypass app). Those stay wrangler secrets/vars — they verify Access. Access passkey/OTP has no Owner claim; the first web login becomes household owner (`users.role`).
+2. Add Worker routes for `/api/*`, `/twilio/*`, and `/signalwire/*` on the hostname you want (custom domain and/or `*.workers.dev`). Keep the provider as Twilio until you cut over.
 3. Deploy the Worker, then publish the Blazor `wwwroot` to a Cloudflare Pages project. Point that project at the same hostname so the UI is same-origin with `/api`.
-4. Put carrier voice and SMS webhooks on `https://your-worker.workers.dev/twilio/...` or `/signalwire/...` until Access bypass for that prefix is proven on your custom domain, then switch them to `https://your-domain.example/...`. Do not mix Twilio and SignalWire numbers in one household.
+4. Sign in on the web as owner and fill **Settings → Operator settings** (Twilio/SignalWire keys, VAPID, Gemini). That config lives in D1. Wrangler secrets for those names are optional fallbacks. Do not expect this UI on Android.
+5. Put carrier voice and SMS webhooks on `https://your-worker.workers.dev/twilio/...` or `/signalwire/...` until Access bypass for that prefix is proven on your custom domain, then switch them to `https://your-domain.example/...`. Do not mix Twilio and SignalWire numbers in one household.
 
 Deploy steps, secrets, and webhook paths are in the [Worker README](OpenLine.Worker/README.md).
 

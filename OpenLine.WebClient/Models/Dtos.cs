@@ -12,7 +12,67 @@ public sealed record MeDto(
     string? HoldMusicUrl,
     string? AgentPrompt,
     string? Provider = null,
-    string? DefaultE164 = null);
+    string? DefaultE164 = null,
+    string? Role = null,
+    bool IsOwner = false);
+
+public sealed record HouseholdUserDto(string Email, string? Name, string Role, DateTimeOffset CreatedAt);
+
+public sealed record HouseholdUsersResponse(IReadOnlyList<HouseholdUserDto>? Users);
+
+public sealed record SetHouseholdUserRequest(string Email, string Role);
+
+public sealed record SetUserResult(HouseholdUserDto? User);
+
+public sealed class OperatorConfigDto
+{
+    public string? TelephonyProvider { get; set; }
+    public string? TwilioAccountSid { get; set; }
+    public bool TwilioAuthTokenSet { get; set; }
+    public string? TwilioApiKey { get; set; }
+    public bool TwilioApiSecretSet { get; set; }
+    public string? TwilioTwimlAppSid { get; set; }
+    public string? TwilioPhoneNumber { get; set; }
+    public string? TwilioPublicOrigin { get; set; }
+    public string? TwilioPushCredentialSid { get; set; }
+    public string? SignalwireSpace { get; set; }
+    public string? SignalwireProjectId { get; set; }
+    public bool SignalwireApiTokenSet { get; set; }
+    public bool SignalwireSigningKeySet { get; set; }
+    public string? SignalwirePhoneNumber { get; set; }
+    public string? SignalwireApplicationSid { get; set; }
+    public string? SignalwirePublicOrigin { get; set; }
+    public string? SignalwireDial { get; set; }
+    public string? VapidPublicKey { get; set; }
+    public bool VapidPrivateKeySet { get; set; }
+    public string? VapidSubject { get; set; }
+    public bool GeminiApiKeySet { get; set; }
+}
+
+public sealed class OperatorSaveRequest
+{
+    public string? TelephonyProvider { get; set; }
+    public string? TwilioAccountSid { get; set; }
+    public string? TwilioAuthToken { get; set; }
+    public string? TwilioApiKey { get; set; }
+    public string? TwilioApiSecret { get; set; }
+    public string? TwilioTwimlAppSid { get; set; }
+    public string? TwilioPhoneNumber { get; set; }
+    public string? TwilioPublicOrigin { get; set; }
+    public string? TwilioPushCredentialSid { get; set; }
+    public string? SignalwireSpace { get; set; }
+    public string? SignalwireProjectId { get; set; }
+    public string? SignalwireApiToken { get; set; }
+    public string? SignalwireSigningKey { get; set; }
+    public string? SignalwirePhoneNumber { get; set; }
+    public string? SignalwireApplicationSid { get; set; }
+    public string? SignalwirePublicOrigin { get; set; }
+    public string? SignalwireDial { get; set; }
+    public string? VapidPublicKey { get; set; }
+    public string? VapidPrivateKey { get; set; }
+    public string? VapidSubject { get; set; }
+    public string? GeminiApiKey { get; set; }
+}
 
 public sealed record NumberDto(string E164, string? Label, bool IsDefault);
 

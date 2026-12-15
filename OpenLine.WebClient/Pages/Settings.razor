@@ -12,6 +12,10 @@
             <dt>Email</dt>
             <dd>@(State.Me?.Email ?? "—")</dd>
         </div>
+        <div>
+            <dt>Role</dt>
+            <dd>@(State.IsOwner ? "Owner" : "Member")</dd>
+        </div>
     </dl>
     <form class="stack" @onsubmit="SaveMeAsync" @onsubmit:preventDefault>
         <label>
@@ -62,6 +66,106 @@
         }
     </form>
 </section>
+
+@if (State.IsOwner)
+{
+    <section class="panel" aria-label="Household owners">
+        <h2>Household owners</h2>
+        <p class="muted">
+            The first person to sign in is owner. Owners can add or remove owners here.
+            At least one owner must remain. Cloudflare Access passkey and email OTP do not send an owner claim.
+        </p>
+        @if (!string.IsNullOrEmpty(_ownersError))
+        {
+            <p class="field-error">@_ownersError</p>
+        }
+        @if (!State.HouseholdUsers.Any())
+        {
+            <p class="muted">No household members loaded.</p>
+        }
+        else
+        {
+            <ul class="rows">
+                @foreach (var person in State.HouseholdUsers)
+                {
+                    var isOwner = string.Equals(person.Role, "owner", StringComparison.OrdinalIgnoreCase);
+                    <li class="row">
+                        <div>
+                            <div class="row-title">@(string.IsNullOrWhiteSpace(person.Name) ? person.Email : person.Name)</div>
+                            <div class="muted">@person.Email · @(isOwner ? "Owner" : "Member")</div>
+                        </div>
+                        <div class="row-meta">
+                            @if (isOwner)
+                            {
+                                <button type="button" class="btn compact" @onclick='() => SetRoleAsync(person.Email, "member")' disabled="@(_ownerCount <= 1)">Remove owner</button>
+                            }
+                            else
+                            {
+                                <button type="button" class="btn compact" @onclick='() => SetRoleAsync(person.Email, "owner")'>Make owner</button>
+                            }
+                        </div>
+                    </li>
+                }
+            </ul>
+        }
+        <form class="stack" @onsubmit="AddOwnerAsync" @onsubmit:preventDefault>
+            <label>
+                Add owner by email
+                <input type="email" @bind="_newOwnerEmail" placeholder="you@example.com" autocomplete="off" />
+            </label>
+            <button type="submit" class="btn primary">Add owner</button>
+        </form>
+    </section>
+
+    <section class="panel" aria-label="Operator settings">
+        <h2>Operator settings</h2>
+        <p class="muted">
+            Carrier keys, VAPID, and Gemini live in D1. Only owners can edit them, and only on this web client.
+            Leave a secret blank to keep the stored value. Access <code>TEAM_DOMAIN</code> and <code>POLICY_AUD</code> stay in wrangler — they verify login.
+        </p>
+        @if (!string.IsNullOrEmpty(_operatorError))
+        {
+            <p class="field-error">@_operatorError</p>
+        }
+        <form class="stack" @onsubmit="SaveOperatorAsync" @onsubmit:preventDefault>
+            <label>
+                Telephony provider
+                <select @bind="_telephonyProvider">
+                    <option value="twilio">Twilio</option>
+                    <option value="signalwire">SignalWire</option>
+                </select>
+            </label>
+            <h3>Twilio</h3>
+            <label>Account SID <input @bind="_twilioAccountSid" autocomplete="off" /></label>
+            <label>Auth token <input type="password" @bind="_twilioAuthToken" placeholder="@SecretPlaceholder(_twilioAuthTokenSet)" autocomplete="off" /></label>
+            <label>API key SID <input @bind="_twilioApiKey" autocomplete="off" /></label>
+            <label>API secret <input type="password" @bind="_twilioApiSecret" placeholder="@SecretPlaceholder(_twilioApiSecretSet)" autocomplete="off" /></label>
+            <label>TwiML App SID <input @bind="_twilioTwimlAppSid" autocomplete="off" /></label>
+            <label>Bootstrap number <input @bind="_twilioPhoneNumber" placeholder="+15551234567" autocomplete="off" /></label>
+            <label>Public origin <input @bind="_twilioPublicOrigin" placeholder="https://openline.example.workers.dev" autocomplete="off" /></label>
+            <label>Push credential SID <input @bind="_twilioPushCredentialSid" placeholder="CRxxxxxxxx" autocomplete="off" /></label>
+            <h3>SignalWire</h3>
+            <label>Space <input @bind="_signalwireSpace" placeholder="example" autocomplete="off" /></label>
+            <label>Project ID <input @bind="_signalwireProjectId" autocomplete="off" /></label>
+            <label>API token <input type="password" @bind="_signalwireApiToken" placeholder="@SecretPlaceholder(_signalwireApiTokenSet)" autocomplete="off" /></label>
+            <label>Signing key <input type="password" @bind="_signalwireSigningKey" placeholder="@SecretPlaceholder(_signalwireSigningKeySet)" autocomplete="off" /></label>
+            <label>Bootstrap number <input @bind="_signalwirePhoneNumber" placeholder="+15551234567" autocomplete="off" /></label>
+            <label>Application SID <input @bind="_signalwireApplicationSid" autocomplete="off" /></label>
+            <label>Public origin <input @bind="_signalwirePublicOrigin" placeholder="https://openline.example.workers.dev" autocomplete="off" /></label>
+            <h3>Web push</h3>
+            <label>VAPID public key <input @bind="_vapidPublicKey" autocomplete="off" /></label>
+            <label>VAPID private key <input type="password" @bind="_vapidPrivateKey" placeholder="@SecretPlaceholder(_vapidPrivateKeySet)" autocomplete="off" /></label>
+            <label>VAPID subject <input @bind="_vapidSubject" placeholder="mailto:you@example.com" autocomplete="off" /></label>
+            <h3>Assistant</h3>
+            <label>Gemini API key <input type="password" @bind="_geminiApiKey" placeholder="@SecretPlaceholder(_geminiApiKeySet)" autocomplete="off" /></label>
+            <button type="submit" class="btn primary">Save operator settings</button>
+            @if (_operatorSaved)
+            {
+                <p class="muted">Operator settings saved.</p>
+            }
+        </form>
+    </section>
+}
 
 <section class="panel" aria-label="Household numbers">
     <h2>Household numbers</h2>
@@ -198,6 +302,41 @@
     private bool _numbersSaved;
     private string? _numbersError;
     private bool _numbersHydrated;
+    private string _newOwnerEmail = "";
+    private string? _ownersError;
+    private bool _operatorHydrated;
+    private bool _operatorSaved;
+    private string? _operatorError;
+    private string _telephonyProvider = "twilio";
+    private string _twilioAccountSid = "";
+    private string _twilioAuthToken = "";
+    private bool _twilioAuthTokenSet;
+    private string _twilioApiKey = "";
+    private string _twilioApiSecret = "";
+    private bool _twilioApiSecretSet;
+    private string _twilioTwimlAppSid = "";
+    private string _twilioPhoneNumber = "";
+    private string _twilioPublicOrigin = "";
+    private string _twilioPushCredentialSid = "";
+    private string _signalwireSpace = "";
+    private string _signalwireProjectId = "";
+    private string _signalwireApiToken = "";
+    private bool _signalwireApiTokenSet;
+    private string _signalwireSigningKey = "";
+    private bool _signalwireSigningKeySet;
+    private string _signalwirePhoneNumber = "";
+    private string _signalwireApplicationSid = "";
+    private string _signalwirePublicOrigin = "";
+    private string _vapidPublicKey = "";
+    private string _vapidPrivateKey = "";
+    private bool _vapidPrivateKeySet;
+    private string _vapidSubject = "";
+    private string _geminiApiKey = "";
+    private bool _geminiApiKeySet;
+
+    private int _ownerCount => State.HouseholdUsers.Count(u => string.Equals(u.Role, "owner", StringComparison.OrdinalIgnoreCase));
+
+    private static string SecretPlaceholder(bool configured) => configured ? "Configured — leave blank to keep" : "";
 
     private sealed class NumberDraft
     {
@@ -215,13 +354,16 @@
     protected override async Task OnInitializedAsync()
     {
         await State.LoadClientsAsync();
+        await State.LoadOwnerAdminAsync();
         HydrateFromMe();
+        HydrateOperator();
     }
 
     private void OnChanged()
     {
         HydrateFromMe();
         HydrateNumbers();
+        HydrateOperator();
         InvokeAsync(StateHasChanged);
     }
 
@@ -325,6 +467,108 @@
         _numbersHydrated = false;
         HydrateNumbers();
         _numbersSaved = true;
+    }
+
+    private void HydrateOperator()
+    {
+        if (_operatorHydrated && State.Operator is not null)
+            return;
+        var op = State.Operator;
+        if (op is null)
+            return;
+
+        _telephonyProvider = string.IsNullOrWhiteSpace(op.TelephonyProvider) ? "twilio" : op.TelephonyProvider.Trim().ToLowerInvariant();
+        _twilioAccountSid = op.TwilioAccountSid ?? "";
+        _twilioAuthTokenSet = op.TwilioAuthTokenSet;
+        _twilioApiKey = op.TwilioApiKey ?? "";
+        _twilioApiSecretSet = op.TwilioApiSecretSet;
+        _twilioTwimlAppSid = op.TwilioTwimlAppSid ?? "";
+        _twilioPhoneNumber = op.TwilioPhoneNumber ?? "";
+        _twilioPublicOrigin = op.TwilioPublicOrigin ?? "";
+        _twilioPushCredentialSid = op.TwilioPushCredentialSid ?? "";
+        _signalwireSpace = op.SignalwireSpace ?? "";
+        _signalwireProjectId = op.SignalwireProjectId ?? "";
+        _signalwireApiTokenSet = op.SignalwireApiTokenSet;
+        _signalwireSigningKeySet = op.SignalwireSigningKeySet;
+        _signalwirePhoneNumber = op.SignalwirePhoneNumber ?? "";
+        _signalwireApplicationSid = op.SignalwireApplicationSid ?? "";
+        _signalwirePublicOrigin = op.SignalwirePublicOrigin ?? "";
+        _vapidPublicKey = op.VapidPublicKey ?? "";
+        _vapidPrivateKeySet = op.VapidPrivateKeySet;
+        _vapidSubject = op.VapidSubject ?? "";
+        _geminiApiKeySet = op.GeminiApiKeySet;
+        _operatorHydrated = true;
+    }
+
+    private static string? KeepOrSet(string value) => string.IsNullOrWhiteSpace(value) ? null : value.Trim();
+
+    private async Task SetRoleAsync(string email, string role)
+    {
+        _ownersError = null;
+        var updated = await State.SetHouseholdRoleAsync(email, role);
+        if (updated is null)
+            _ownersError = State.ActionError ?? "Could not update household role.";
+    }
+
+    private async Task AddOwnerAsync()
+    {
+        _ownersError = null;
+        var email = _newOwnerEmail.Trim();
+        if (string.IsNullOrEmpty(email))
+        {
+            _ownersError = "Enter an email address.";
+            return;
+        }
+        var updated = await State.SetHouseholdRoleAsync(email, "owner");
+        if (updated is null)
+        {
+            _ownersError = State.ActionError ?? "Could not add owner.";
+            return;
+        }
+        _newOwnerEmail = "";
+    }
+
+    private async Task SaveOperatorAsync()
+    {
+        _operatorSaved = false;
+        _operatorError = null;
+        var saved = await State.SaveOperatorAsync(new OperatorSaveRequest
+        {
+            TelephonyProvider = _telephonyProvider,
+            TwilioAccountSid = _twilioAccountSid,
+            TwilioAuthToken = KeepOrSet(_twilioAuthToken),
+            TwilioApiKey = _twilioApiKey,
+            TwilioApiSecret = KeepOrSet(_twilioApiSecret),
+            TwilioTwimlAppSid = _twilioTwimlAppSid,
+            TwilioPhoneNumber = _twilioPhoneNumber,
+            TwilioPublicOrigin = _twilioPublicOrigin,
+            TwilioPushCredentialSid = _twilioPushCredentialSid,
+            SignalwireSpace = _signalwireSpace,
+            SignalwireProjectId = _signalwireProjectId,
+            SignalwireApiToken = KeepOrSet(_signalwireApiToken),
+            SignalwireSigningKey = KeepOrSet(_signalwireSigningKey),
+            SignalwirePhoneNumber = _signalwirePhoneNumber,
+            SignalwireApplicationSid = _signalwireApplicationSid,
+            SignalwirePublicOrigin = _signalwirePublicOrigin,
+            VapidPublicKey = _vapidPublicKey,
+            VapidPrivateKey = KeepOrSet(_vapidPrivateKey),
+            VapidSubject = _vapidSubject,
+            GeminiApiKey = KeepOrSet(_geminiApiKey)
+        });
+        if (saved is null)
+        {
+            _operatorError = State.ActionError ?? "Could not save operator settings.";
+            return;
+        }
+        _twilioAuthToken = "";
+        _twilioApiSecret = "";
+        _signalwireApiToken = "";
+        _signalwireSigningKey = "";
+        _vapidPrivateKey = "";
+        _geminiApiKey = "";
+        _operatorHydrated = false;
+        HydrateOperator();
+        _operatorSaved = true;
     }
 
     private async Task SaveMeAsync()
