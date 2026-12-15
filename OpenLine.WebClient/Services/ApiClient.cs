@@ -91,12 +91,11 @@ public sealed class ApiClient
     public Task<MessageDto?> SendSmsAsync(string to, string body, string? from = null, CancellationToken ct = default) =>
         SendAsync<MessageDto>(HttpMethod.Post, "api/sms", new SendSmsRequest(to, body, from), ct: ct);
 
-    public Task<CallEnvelopeDto?> RecordOutboundCallAsync(
+    public Task<CallEnvelopeDto?> PlaceOutboundCallAsync(
         string to,
-        string sid,
         string? from = null,
         CancellationToken ct = default) =>
-        SendAsync<CallEnvelopeDto>(HttpMethod.Post, "api/calls/outbound", new OutboundCallRequest(to, sid, from), ct: ct);
+        SendAsync<CallEnvelopeDto>(HttpMethod.Post, "api/calls/place", new PlaceCallRequest(to, from), ct: ct);
 
     public Task<ConversationDto?> MarkConversationReadAsync(string id, CancellationToken ct = default) =>
         SendAsync<ConversationDto>(HttpMethod.Post, $"api/conversations/{Uri.EscapeDataString(id)}/read", ct: ct);

@@ -266,6 +266,10 @@ class OpenLineRepository(private val app: Context) {
 
     suspend fun answer(sid: String) = withContext(Dispatchers.IO) {
         if (sid.isBlank()) return@withContext
+        if (_me.value?.provider.equals("signalwire", ignoreCase = true)) {
+            _banner.value = "This phone cannot take SignalWire audio. Answer from the web client."
+            return@withContext
+        }
         _busy.value = true
         _banner.value = null
         try {
@@ -353,6 +357,10 @@ class OpenLineRepository(private val app: Context) {
     fun setSpeaker(on: Boolean) = voice.setSpeaker(on)
 
     suspend fun dial(e164: String) {
+        if (_me.value?.provider.equals("signalwire", ignoreCase = true)) {
+            _banner.value = "This phone cannot place SignalWire audio. Call from the web client."
+            return
+        }
         _busy.value = true
         _banner.value = null
         try {

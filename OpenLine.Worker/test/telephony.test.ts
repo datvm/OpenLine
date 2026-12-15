@@ -1,12 +1,13 @@
 import { createHmac } from "node:crypto";
 import { describe, expect, it } from "vitest";
-import { handCallToBot } from "../src/call-actions";
+import { hangupCall, handCallToBot } from "../src/call-actions";
 import { getCallByTwilioSid, getClientByIdentity, insertCall, insertClient, upsertUser } from "../src/db";
 import worker from "../src/index";
 import {
   dialClientTwimlXml,
-  dialVertoTwimlXml,
+  fabricSubscriberAddress,
   fromEnv,
+  recordingUrlAllowed,
   signalwireProvider,
   twilioProvider,
   validateHmacSignature,
@@ -119,8 +120,23 @@ describe("provider REST and XML", () => {
       "https://example.signalwire.com/api/laml/2010-04-01/Accounts/PJabc/Calls/CA1.json",
     );
     expect(tel.botTwiml(ORIGIN, "CA1", "Hi")).toBeNull();
-    expect(tel.dialDeviceTwiml(ORIGIN, "alice_web_ab12", "CA_parent")).toContain("/signalwire/voice/dial-complete");
-    expect(dialVertoTwimlXml(ORIGIN, "alice_web_ab12", "example")).toContain("alice_web_ab12@example.verto.signalwire.com");
+    const deviceXml = tel.dialDeviceTwiml(ORIGIN, "alice_web_ab12", "CA_parent");
+    expect(deviceXml).toContain("/signalwire/voice/dial-complete");
+    expect(deviceXml).toContain("<Conference");
+    expect(deviceXml).not.toContain("<Client");
+    expect(deviceXml).not.toContain("<Verto");
+    expect(fabricSubscriberAddress("Alice_web_ab12")).toBe("/private/alice_web_ab12");
+    expect(recordingUrlAllowed("twilio", "https://api.twilio.com/2010-04-01/Accounts/AC1/Recordings/RE1")).toBe(true);
+    expect(recordingUrlAllowed("signalwire", "https://api.twilio.com/2010-04-01/Accounts/AC1/Recordings/RE1", "example")).toBe(
+      false,
+    );
+    expect(
+      recordingUrlAllowed(
+        "signalwire",
+        "https://example.signalwire.com/api/laml/2010-04-01/Accounts/PJ/Recordings/RE1",
+        "example",
+      ),
+    ).toBe(true);
   });
 
   it("mints a Fabric SAT with the client identity as reference", async () => {
@@ -179,6 +195,22 @@ describe("webhook prefixes", () => {
 
     const relay = await worker.fetch(new Request(`${ORIGIN}/signalwire/voice/relay`), env, idleCtx());
     expect(relay.status).toBe(404);
+
+    const tokenOnly = testEnv(createMemoryD1(), {
+      SIGNALWIRE_SPACE: "example",
+      SIGNALWIRE_PROJECT_ID: "PJabc",
+      SIGNALWIRE_API_TOKEN: "api-token",
+    });
+    const noSigning = await worker.fetch(
+      new Request(`${ORIGIN}/signalwire/voice/incoming`, {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: "CallSid=CA1",
+      }),
+      tokenOnly,
+      idleCtx(),
+    );
+    expect(noSigning.status).toBe(503);
   });
 
   it("parks a signed SignalWire inbound on the twin prefix", async () => {
@@ -205,6 +237,7 @@ describe("webhook prefixes", () => {
     const call = await getCallByTwilioSid(db, "CA_sw");
     expect(call?.status).toBe("ringing");
     expect(call?.to_e164).toBe("+15555550199");
+    expect(call?.provider).toBe("signalwire");
   });
 });
 
@@ -233,6 +266,7 @@ describe("bot on SignalWire", () => {
       ended_at: null,
       duration_sec: null,
       updated_at: "2026-12-15T00:00:00.000Z",
+      provider: "signalwire",
     });
     const client = await getClientByIdentity(db, "ada_web_ab12");
     if (!client) {
@@ -288,6 +322,82 @@ describe("inbound To upsert", () => {
     const call = await getCallByTwilioSid(db, "CA_line_b");
     expect(call?.to_e164).toBe("+15555550999");
     expect(call?.status).toBe("ringing");
+  });
+});
+
+describe("join-device and stored provider", () => {
+  it("returns Conference cXML for a signed join-device webhook", async () => {
+    const env = testEnv(createMemoryD1(), {
+      SIGNALWIRE_SPACE: "example",
+      SIGNALWIRE_PROJECT_ID: "PJabc",
+      SIGNALWIRE_API_TOKEN: "api-token",
+      SIGNALWIRE_SIGNING_KEY: "signing-key",
+    });
+    const url = `${ORIGIN}/signalwire/voice/join-device?room=ol-CAparent`;
+    const response = await worker.fetch(
+      signedPost(url, {}, "signing-key", "X-SignalWire-Signature"),
+      env,
+      idleCtx(),
+    );
+    expect(response.status).toBe(200);
+    const xml = await response.text();
+    expect(xml).toContain("<Conference");
+    expect(xml).toContain("ol-CAparent");
+    expect(xml).toContain('startConferenceOnEnter="true"');
+    expect(xml).not.toContain("<Client");
+  });
+
+  it("hangs up an in-flight Twilio SID on api.twilio.com after SignalWire cutover", async () => {
+    const db = createMemoryD1();
+    const env = testEnv(db, {
+      TELEPHONY_PROVIDER: "signalwire",
+      SIGNALWIRE_SPACE: "example",
+      SIGNALWIRE_PROJECT_ID: "PJabc",
+      SIGNALWIRE_API_TOKEN: "api-token",
+      SIGNALWIRE_SIGNING_KEY: "signing-key",
+    });
+    await upsertUser(db, "ada@house.test", "Ada");
+    await insertClient(db, {
+      id: "c1",
+      user_email: "ada@house.test",
+      identity: "ada_web_ab12",
+      label: "Web",
+      last_seen: "2026-12-15T00:00:00.000Z",
+    });
+    await insertCall(db, {
+      id: "call1",
+      twilio_call_sid: "CA_twilio",
+      direction: "inbound",
+      from_e164: "+15555551000",
+      to_e164: "+15555550100",
+      status: "in-progress",
+      answered_by_email: "ada@house.test",
+      answered_by_identity: "ada_web_ab12",
+      started_at: "2026-12-15T00:00:00.000Z",
+      ended_at: null,
+      duration_sec: null,
+      updated_at: "2026-12-15T00:00:00.000Z",
+      provider: "twilio",
+    });
+    const captured: string[] = [];
+    const original = globalThis.fetch;
+    globalThis.fetch = async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      captured.push(url);
+      return new Response("{}", { status: 200 });
+    };
+    try {
+      const client = await getClientByIdentity(db, "ada_web_ab12");
+      if (!client) {
+        throw new Error("missing client");
+      }
+      const result = await hangupCall(env, "CA_twilio", client);
+      expect(result.status).toBe(200);
+      expect(captured.some((url) => url.includes("api.twilio.com"))).toBe(true);
+      expect(captured.some((url) => url.includes("signalwire.com"))).toBe(false);
+    } finally {
+      globalThis.fetch = original;
+    }
   });
 });
 

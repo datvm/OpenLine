@@ -726,13 +726,18 @@ describe("handleRecording buffers chunked Twilio media for R2", () => {
     call.status = "voicemail";
     expect(await insertCall(db, call)).toBe(true);
 
-    const response = await handleRecording(env, idleCtx(), {
-      RecordingStatus: "completed",
-      RecordingSid: recordingSid,
-      RecordingUrl: `https://api.twilio.com/2010-04-01/Accounts/ACtest/Recordings/${recordingSid}`,
-      CallSid: callSid,
-      RecordingDuration: "12",
-    });
+    const response = await handleRecording(
+      new Request(`${ORIGIN}/twilio/voice/recording`, { method: "POST" }),
+      env,
+      idleCtx(),
+      {
+        RecordingStatus: "completed",
+        RecordingSid: recordingSid,
+        RecordingUrl: `https://api.twilio.com/2010-04-01/Accounts/ACtest/Recordings/${recordingSid}`,
+        CallSid: callSid,
+        RecordingDuration: "12",
+      },
+    );
     expect(response.status).toBe(204);
 
     const r2Key = `voicemail/${callSid}/${recordingSid}.mp3`;

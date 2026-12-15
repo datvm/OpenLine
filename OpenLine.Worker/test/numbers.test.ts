@@ -40,10 +40,19 @@ function accessCtx(email: string, name = "Ada"): ExecutionContext {
   } as unknown as ExecutionContext;
 }
 
-function jsonRequest(path: string, method: string, body?: unknown): Request {
+function jsonRequest(
+  path: string,
+  method: string,
+  body?: unknown,
+  extraHeaders?: Record<string, string>,
+): Request {
   return new Request(`${ORIGIN}${path}`, {
     method,
-    headers: { "Content-Type": "application/json", Origin: "http://localhost:5298" },
+    headers: {
+      "Content-Type": "application/json",
+      Origin: "http://localhost:5298",
+      ...extraHeaders,
+    },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
 }
@@ -69,6 +78,9 @@ describe("household numbers", () => {
       fetches.push({ url, body });
       if (url.includes("/Messages.json")) {
         return Response.json({ sid: "SM1", status: "queued" }, { status: 201 });
+      }
+      if (url.includes("/Calls.json") || url.includes("/Calls/")) {
+        return Response.json({ sid: "CA_place" }, { status: 201 });
       }
       return new Response("", { status: 201 });
     };
@@ -163,5 +175,67 @@ describe("household numbers", () => {
     const listed = await worker.fetch(jsonRequest("/api/numbers", "GET"), env, ctx);
     const json = (await listed.json()) as { numbers: Array<{ e164: string; isDefault: boolean }> };
     expect(json.numbers.find((row) => row.e164 === "+15555550999")?.isDefault).toBe(false);
+  });
+
+  it("caps number labels and rejects client-supplied outbound CallSids", async () => {
+    const db = createMemoryD1();
+    const env = testEnv(db);
+    const ctx = accessCtx("ada@house.test");
+    await worker.fetch(jsonRequest("/api/me", "GET"), env, ctx);
+    const put = await worker.fetch(
+      jsonRequest("/api/numbers", "PUT", {
+        numbers: [{ e164: "+15555550100", label: "H".repeat(120), isDefault: true }],
+      }),
+      env,
+      ctx,
+    );
+    expect(put.status).toBe(200);
+    const listed = (await put.json()) as { numbers: Array<{ label: string | null }> };
+    expect(listed.numbers[0].label).toHaveLength(80);
+
+    const outbound = await worker.fetch(
+      jsonRequest("/api/calls/outbound", "POST", { to: "+15555551999", sid: "CA_fabric", from: "+15555550100" }),
+      env,
+      ctx,
+    );
+    expect(outbound.status).toBe(410);
+  });
+
+  it("places a SignalWire outbound Compatibility call to the Fabric subscriber", async () => {
+    const db = createMemoryD1();
+    const env = testEnv(db, {
+      TELEPHONY_PROVIDER: "signalwire",
+      SIGNALWIRE_SPACE: "example",
+      SIGNALWIRE_PROJECT_ID: "PJabc",
+      SIGNALWIRE_API_TOKEN: "api-token",
+      SIGNALWIRE_SIGNING_KEY: "signing-key",
+      SIGNALWIRE_PHONE_NUMBER: "+15555550199",
+    });
+    const ctx = accessCtx("ada@house.test");
+    mockSms();
+    await worker.fetch(jsonRequest("/api/me", "GET"), env, ctx);
+    const created = await worker.fetch(jsonRequest("/api/clients", "POST", { label: "Web" }), env, ctx);
+    expect(created.status).toBe(201);
+    const client = (await created.json()) as { identity: string };
+    const place = await worker.fetch(
+      jsonRequest(
+        "/api/calls/place",
+        "POST",
+        { to: "+15555551999", from: "+15555550199" },
+        { "X-OpenLine-Client": client.identity },
+      ),
+      env,
+      ctx,
+    );
+    expect(place.status).toBe(201);
+    const callCreate = fetches.find((call) => call.url.endsWith("/Calls.json"));
+    expect(callCreate?.url).toContain("example.signalwire.com");
+    const form = new URLSearchParams(callCreate?.body ?? "");
+    expect(form.get("To")).toBe(`/private/${client.identity.toLowerCase()}`);
+    expect(form.get("From")).toBe("+15555550199");
+    const outboundUrl = new URL(form.get("Url") ?? "");
+    expect(outboundUrl.pathname).toBe("/signalwire/voice/outbound");
+    expect(outboundUrl.searchParams.get("Dest")).toBe("+15555551999");
+    expect(outboundUrl.searchParams.get("Identity")).toBe(client.identity);
   });
 });

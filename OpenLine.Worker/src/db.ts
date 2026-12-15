@@ -81,6 +81,8 @@ export type CallRow = {
   ended_at: string | null;
   duration_sec: number | null;
   updated_at: string;
+  /** Twilio or SignalWire. Stays on the row so REST after cutover uses the original host. */
+  provider?: "twilio" | "signalwire";
   /** Present on list/sync queries. Not a column. */
   agent_turn_count?: number;
 };
@@ -154,6 +156,7 @@ export type CallJson = {
   durationSec: number | null;
   updatedAt: string;
   agentTurnCount: number;
+  provider?: "twilio" | "signalwire";
 };
 
 export type AgentTurnRow = {
@@ -196,6 +199,7 @@ export type NumberJson = {
 };
 
 export const E164_PATTERN = /^\+[1-9]\d{7,14}$/;
+export const NUMBER_LABEL_MAX_LEN = 80;
 
 export function isE164(value: string): boolean {
   return E164_PATTERN.test(value.trim());
@@ -284,6 +288,7 @@ export function toCall(row: CallRow): CallJson {
     durationSec: row.duration_sec,
     updatedAt: row.updated_at,
     agentTurnCount: row.agent_turn_count ?? 0,
+    provider: row.provider === "signalwire" ? "signalwire" : "twilio",
   };
 }
 
@@ -766,12 +771,13 @@ export async function insertCall(
   db: D1Database,
   row: CallRow,
 ): Promise<boolean> {
+  const provider = row.provider === "signalwire" ? "signalwire" : "twilio";
   const result = await db
     .prepare(
       `INSERT INTO calls (
          id, twilio_call_sid, direction, from_e164, to_e164, status,
-         answered_by_email, answered_by_identity, started_at, ended_at, duration_sec, updated_at
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         answered_by_email, answered_by_identity, started_at, ended_at, duration_sec, updated_at, provider
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(twilio_call_sid) DO NOTHING`,
     )
     .bind(
@@ -787,6 +793,7 @@ export async function insertCall(
       row.ended_at,
       row.duration_sec,
       row.updated_at,
+      provider,
     )
     .run();
   return (result.meta.changes ?? 0) > 0;
@@ -1119,17 +1126,25 @@ export async function insertNumber(
 }
 
 export async function upsertInboundNumber(db: D1Database, e164: string, createdAt: string): Promise<void> {
-  const existing = await getNumber(db, e164);
-  if (existing) {
-    return;
+  try {
+    await db
+      .prepare(
+        `INSERT INTO numbers (e164, label, is_default, created_at)
+         VALUES (?, NULL, CASE WHEN (SELECT COUNT(*) FROM numbers) = 0 THEN 1 ELSE 0 END, ?)
+         ON CONFLICT(e164) DO NOTHING`,
+      )
+      .bind(e164, createdAt)
+      .run();
+  } catch {
+    await db
+      .prepare(
+        `INSERT INTO numbers (e164, label, is_default, created_at)
+         VALUES (?, NULL, 0, ?)
+         ON CONFLICT(e164) DO NOTHING`,
+      )
+      .bind(e164, createdAt)
+      .run();
   }
-  const listed = await listNumbers(db);
-  await insertNumber(db, {
-    e164,
-    label: null,
-    isDefault: listed.length === 0,
-    createdAt,
-  });
 }
 
 export async function replaceNumbers(
@@ -1137,9 +1152,14 @@ export async function replaceNumbers(
   rows: Array<{ e164: string; label: string | null; isDefault: boolean }>,
   createdAt: string,
 ): Promise<NumberRow[]> {
-  await db.prepare(`DELETE FROM numbers`).run();
-  for (const row of rows) {
-    await insertNumber(db, { ...row, createdAt });
-  }
+  const statements = [
+    db.prepare(`DELETE FROM numbers`),
+    ...rows.map((row) =>
+      db
+        .prepare(`INSERT INTO numbers (e164, label, is_default, created_at) VALUES (?, ?, ?, ?)`)
+        .bind(row.e164, row.label, row.isDefault ? 1 : 0, createdAt),
+    ),
+  ];
+  await db.batch(statements);
   return listNumbers(db);
 }

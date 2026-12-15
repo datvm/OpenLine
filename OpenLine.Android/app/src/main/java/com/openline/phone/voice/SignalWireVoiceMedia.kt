@@ -30,19 +30,15 @@ class SignalWireVoiceMedia(
     override fun onFcmToken(token: String) = Unit
 
     override suspend fun ensureRegistered(issued: VoiceToken): Boolean {
-        if (issued.token.isBlank()) {
-            publish(currentUi().copy(registered = false, error = "Could not get a voice token."))
-            return false
-        }
-        sat = issued.token
-        registered = true
+        sat = issued.token.takeIf { it.isNotBlank() }
+        registered = false
         publish(
             currentUi().copy(
-                registered = true,
-                error = null,
+                registered = false,
+                error = "SignalWire audio is not available on this Android build. Answer and Call from the web client.",
             ),
         )
-        return true
+        return false
     }
 
     override fun armAutoAccept() {
@@ -55,32 +51,14 @@ class SignalWireVoiceMedia(
     }
 
     override fun connect(e164: String, fromE164: String?) {
-        if (sat.isNullOrBlank()) {
-            publish(currentUi().copy(error = "This phone is not registered for calls."))
-            return
-        }
         publish(
             currentUi().copy(
-                calling = true,
+                calling = false,
                 connected = false,
                 peer = e164,
-                muted = false,
-                connectedAt = null,
-                error = "SignalWire audio on this phone needs the app in the foreground. Household ring still works.",
+                error = "SignalWire audio is not available on this Android build. Call from the web client.",
             ),
         )
-        val client = loadFabricClient()
-        if (client == null) {
-            publish(
-                currentUi().copy(
-                    calling = false,
-                    error = "SignalWire Client SDK is not packaged for this Android build. SMS and household ring still work.",
-                ),
-            )
-            onCallEnded()
-            return
-        }
-        client.dial(e164, fromE164)
     }
 
     override fun disconnect() {

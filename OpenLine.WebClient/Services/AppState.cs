@@ -495,15 +495,26 @@ public sealed class AppState : IAsyncDisposable
         if (!Voice.IsRegistered)
             return;
 
-        var sid = await Voice.ConnectAsync(e164, SelectedFrom);
+        if (string.Equals(Provider, "signalwire", StringComparison.OrdinalIgnoreCase))
+        {
+            await Voice.ArmAutoAcceptAsync();
+            var placed = await _api.PlaceOutboundCallAsync(e164, SelectedFrom);
+            if (!string.IsNullOrEmpty(SelectedFrom))
+                await _store.SetFromAsync(SelectedFrom);
+            if (placed?.Call is not null)
+            {
+                MergeCalls([placed.Call]);
+                return;
+            }
+            await Voice.DisarmAutoAcceptAsync();
+            ActionError = "Could not place the call.";
+            Notify();
+            return;
+        }
+
+        await Voice.ConnectAsync(e164, SelectedFrom);
         if (!string.IsNullOrEmpty(SelectedFrom))
             await _store.SetFromAsync(SelectedFrom);
-        if (!string.IsNullOrEmpty(sid))
-        {
-            var recorded = await _api.RecordOutboundCallAsync(e164, sid, SelectedFrom);
-            if (recorded?.Call is not null)
-                MergeCalls([recorded.Call]);
-        }
     }
 
     public async Task<MessageDto?> SendSmsAsync(string to, string body)

@@ -14,6 +14,8 @@ export type VoiceTokenResult =
   | { token: string; ttlSec: number; provider: ProviderId }
   | { error: string; status: number };
 
+export type CreateCallResult = { ok: true; sid: string } | { ok: false };
+
 export type TelephonyProvider = {
   id: ProviderId;
   webhookPrefix: WebhookPrefix;
@@ -24,8 +26,9 @@ export type TelephonyProvider = {
   restUrl(path: string): string | null;
   basicAuth(): string | null;
   issueVoiceToken(identity: string): Promise<VoiceTokenResult>;
-  dialDeviceTwiml(origin: string, identity: string, parentCallSid: string): string;
+  dialDeviceTwiml(origin: string, identity: string, parentCallSid: string, holdMusicUrl?: string): string;
   botTwiml(origin: string, callSid: string, greeting: string): string | null;
+  createCall(fields: Record<string, string>): Promise<CreateCallResult>;
   updateCall(callSid: string, fields: Record<string, string>): Promise<boolean>;
   hangupCall(callSid: string): Promise<boolean>;
   sendSms(to: string, body: string, from: string, statusCallbackUrl: string): Promise<SmsSendResult>;
@@ -43,8 +46,31 @@ export function fromEnv(env: Env): TelephonyProvider {
   return providerIdOf(env) === "signalwire" ? signalwireProvider(env) : twilioProvider(env);
 }
 
+export function providerForId(env: Env, id: string | null | undefined): TelephonyProvider {
+  return id === "signalwire" ? signalwireProvider(env) : twilioProvider(env);
+}
+
 export function providerForPrefix(env: Env, prefix: WebhookPrefix): TelephonyProvider {
   return prefix === "/signalwire" ? signalwireProvider(env) : twilioProvider(env);
+}
+
+export function prefixToProviderId(prefix: WebhookPrefix): ProviderId {
+  return prefix === "/signalwire" ? "signalwire" : "twilio";
+}
+
+/** Fabric subscriber alias for a SAT keyed to `clients.identity`. */
+export function fabricSubscriberAddress(identity: string): string {
+  const slug = identity.trim().toLowerCase().replace(/[^a-z0-9_-]/g, "");
+  return `/private/${slug}`;
+}
+
+export function conferenceRoomName(callSid: string): string {
+  const sid = callSid.replace(/[^A-Za-z0-9_-]/g, "").slice(0, 80);
+  return `ol-${sid}`;
+}
+
+export function isConferenceRoomName(value: string): boolean {
+  return /^ol-[A-Za-z0-9_-]{1,80}$/.test(value);
 }
 
 export function prefixFromPath(path: string): WebhookPrefix | null {
@@ -117,6 +143,42 @@ export function dialVertoTwimlXml(
   return `<?xml version="1.0" encoding="UTF-8"?><Response><Dial answerOnBridge="true" timeout="${timeout}" action="${xmlEscape(actionUrl)}" method="POST"><Verto statusCallback="${xmlEscape(statusUrl)}" statusCallbackEvent="answered completed">${xmlEscape(address)}</Verto></Dial></Response>`;
 }
 
+/** cXML Dial has no Client noun. Bridge the PSTN parent into a named conference. */
+export function dialConferenceTwimlXml(
+  origin: string,
+  room: string,
+  prefix: WebhookPrefix = "/signalwire",
+  holdMusicUrl?: string,
+  timeoutSec = ANSWER_DIAL_TIMEOUT_SEC,
+  startConferenceOnEnter = true,
+): string {
+  const timeout = Math.max(1, Math.min(60, Math.round(timeoutSec)));
+  const actionUrl = `${origin}${prefix}/voice/dial-complete`;
+  const wait = holdMusicUrl?.trim()
+    ? ` waitUrl="${xmlEscape(holdMusicUrl.trim())}" waitMethod="GET"`
+    : "";
+  const start = startConferenceOnEnter ? "true" : "false";
+  return `<?xml version="1.0" encoding="UTF-8"?><Response><Dial answerOnBridge="true" timeout="${timeout}" action="${xmlEscape(actionUrl)}" method="POST"><Conference beep="false" startConferenceOnEnter="${start}" endConferenceOnExit="true"${wait}>${xmlEscape(room)}</Conference></Dial></Response>`;
+}
+
+export function recordingUrlAllowed(id: ProviderId, recordingUrl: string, space = ""): boolean {
+  let parsed: URL;
+  try {
+    parsed = new URL(recordingUrl);
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== "https:") {
+    return false;
+  }
+  const host = parsed.hostname.toLowerCase();
+  if (id === "twilio") {
+    return host === "api.twilio.com" || host === "recordings.twilio.com";
+  }
+  const expected = `${space.trim().toLowerCase()}.signalwire.com`;
+  return Boolean(space.trim()) && host === expected;
+}
+
 function clipError(value: string | null | undefined): string | null {
   const trimmed = (value ?? "").replace(/\s+/g, " ").trim();
   if (!trimmed) {
@@ -133,6 +195,44 @@ function asErrorCode(value: unknown): string | null {
     return value.trim().slice(0, 32);
   }
   return null;
+}
+
+async function restCreateCall(
+  restUrl: string | null,
+  basic: string | null,
+  fields: Record<string, string>,
+  label: string,
+): Promise<CreateCallResult> {
+  if (!restUrl || !basic) {
+    console.error(JSON.stringify({ message: `${label} call create missing credentials` }));
+    return { ok: false };
+  }
+  const response = await fetch(`${restUrl}/Calls.json`, {
+    method: "POST",
+    headers: {
+      Authorization: `Basic ${basic}`,
+      "Content-Type": "application/x-www-form-urlencoded",
+    },
+    body: new URLSearchParams(fields),
+  });
+  let payload: { sid?: string } = {};
+  try {
+    payload = (await response.json()) as { sid?: string };
+  } catch {
+    payload = {};
+  }
+  if (!response.ok || !payload.sid) {
+    const text = typeof payload.sid === "string" ? "" : JSON.stringify(payload).slice(0, 500);
+    console.error(
+      JSON.stringify({
+        message: `${label} call create failed`,
+        status: response.status,
+        body: text,
+      }),
+    );
+    return { ok: false };
+  }
+  return { ok: true, sid: payload.sid };
 }
 
 async function restUpdateCall(
@@ -232,14 +332,35 @@ async function fetchRecordingMedia(
   recordingUrl: string,
   basic: string | null,
   label: string,
+  allowed: boolean,
 ): Promise<Response | null> {
-  if (!basic) {
+  if (!basic || !allowed) {
+    if (!allowed) {
+      console.error(
+        JSON.stringify({
+          message: `${label} recording host not allowlisted`,
+          url: recordingUrl.slice(0, 200),
+        }),
+      );
+    }
     return null;
   }
   const mediaUrl = recordingUrl.endsWith(".mp3") ? recordingUrl : `${recordingUrl}.mp3`;
-  const media = await fetch(mediaUrl, {
-    headers: { Authorization: `Basic ${basic}` },
-  });
+  let media: Response;
+  try {
+    media = await fetch(mediaUrl, {
+      headers: { Authorization: `Basic ${basic}` },
+      redirect: "error",
+    });
+  } catch {
+    console.error(
+      JSON.stringify({
+        message: `${label} recording fetch failed`,
+        url: mediaUrl.slice(0, 200),
+      }),
+    );
+    return null;
+  }
   if (!media.ok) {
     console.error(
       JSON.stringify({
@@ -348,6 +469,9 @@ export function twilioProvider(env: Env): TelephonyProvider {
     botTwiml(origin, callSid, greeting) {
       return conversationRelayTwimlXml(origin, callSid, greeting);
     },
+    createCall(fields) {
+      return restCreateCall(restUrl, basic, fields, "twilio");
+    },
     updateCall,
     hangupCall(callSid) {
       return hangupViaRest(updateCall, callSid);
@@ -356,7 +480,12 @@ export function twilioProvider(env: Env): TelephonyProvider {
       return sendCompatibilitySms(restUrl, basic, from, to, body, statusCallbackUrl, "Twilio");
     },
     fetchRecording(recordingUrl) {
-      return fetchRecordingMedia(recordingUrl, basic, "twilio");
+      return fetchRecordingMedia(
+        recordingUrl,
+        basic,
+        "twilio",
+        recordingUrlAllowed("twilio", recordingUrl),
+      );
     },
   };
 }
@@ -365,7 +494,7 @@ export function signalwireProvider(env: Env): TelephonyProvider {
   const space = env.SIGNALWIRE_SPACE?.trim() ?? "";
   const projectId = env.SIGNALWIRE_PROJECT_ID?.trim() ?? "";
   const apiToken = env.SIGNALWIRE_API_TOKEN?.trim() ?? "";
-  const signingKey = env.SIGNALWIRE_SIGNING_KEY?.trim() || apiToken;
+  const signingKey = env.SIGNALWIRE_SIGNING_KEY?.trim() ?? "";
   const restUrl =
     space && projectId ? `https://${space}.signalwire.com/api/laml/2010-04-01/Accounts/${projectId}` : null;
   const basic = projectId && apiToken ? btoa(`${projectId}:${apiToken}`) : null;
@@ -375,17 +504,7 @@ export function signalwireProvider(env: Env): TelephonyProvider {
     restUpdateCall(restUrl, basic, callSid, fields, "signalwire");
 
   function checkSignature(signature: string, url: string, params: Record<string, string>): boolean {
-    if (!signingKey || !signature) {
-      return false;
-    }
-    if (validateHmacSignature(signingKey, signature, url, params)) {
-      return true;
-    }
-    try {
-      return twilio.validateRequest(signingKey, signature, url, params);
-    } catch {
-      return false;
-    }
+    return validateHmacSignature(signingKey, signature, url, params);
   }
 
   return {
@@ -434,7 +553,7 @@ export function signalwireProvider(env: Env): TelephonyProvider {
             "Content-Type": "application/json",
           },
           body: JSON.stringify({
-            reference: identity,
+            reference: identity.trim().toLowerCase(),
             expire_at: Math.floor(Date.now() / 1000) + TOKEN_TTL_SEC,
           }),
         });
@@ -455,15 +574,22 @@ export function signalwireProvider(env: Env): TelephonyProvider {
       }
       return { token: payload.token, ttlSec: TOKEN_TTL_SEC, provider: "signalwire" };
     },
-    dialDeviceTwiml(origin, identity, parentCallSid) {
-      const mode = env.SIGNALWIRE_DIAL?.trim().toLowerCase();
-      if (mode === "verto" && space) {
-        return dialVertoTwimlXml(origin, identity, space, prefix);
-      }
-      return dialClientTwimlXml(origin, identity, parentCallSid, prefix);
+    dialDeviceTwiml(origin, identity, parentCallSid, holdMusicUrl) {
+      void identity;
+      return dialConferenceTwimlXml(
+        origin,
+        conferenceRoomName(parentCallSid),
+        prefix,
+        holdMusicUrl,
+        ANSWER_DIAL_TIMEOUT_SEC,
+        false,
+      );
     },
     botTwiml() {
       return null;
+    },
+    createCall(fields) {
+      return restCreateCall(restUrl, basic, fields, "signalwire");
     },
     updateCall,
     hangupCall(callSid) {
@@ -473,7 +599,12 @@ export function signalwireProvider(env: Env): TelephonyProvider {
       return sendCompatibilitySms(restUrl, basic, from, to, body, statusCallbackUrl, "SignalWire");
     },
     fetchRecording(recordingUrl) {
-      return fetchRecordingMedia(recordingUrl, basic, "signalwire");
+      return fetchRecordingMedia(
+        recordingUrl,
+        basic,
+        "signalwire",
+        recordingUrlAllowed("signalwire", recordingUrl, space),
+      );
     },
   };
 }

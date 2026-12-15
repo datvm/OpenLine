@@ -25,6 +25,8 @@ public sealed record SaveNumbersRequest(IReadOnlyList<NumberDto> Numbers);
 
 public sealed record OutboundCallRequest(string To, string Sid, string? From = null);
 
+public sealed record PlaceCallRequest(string To, string? From = null);
+
 public sealed record UpdateMeRequest(
     string? Name,
     bool? NotifySms,

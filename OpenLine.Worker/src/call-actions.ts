@@ -10,7 +10,7 @@ import {
   type CallRow,
   type ClientRow,
 } from "./db";
-import { fromEnv } from "./telephony";
+import { providerForId, providerIdOf } from "./telephony";
 import {
   hangupTwilioCall,
   originOf,
@@ -282,7 +282,8 @@ export async function handCallToBot(
 
   const user = await getUser(env.DB, actor.user_email);
   const script = resolveAgentScript(user?.name ?? null, user?.agent_prompt ?? null);
-  const botTwiml = fromEnv(env).botTwiml(originOf(request, env), call.twilio_call_sid, script.greeting);
+  const tel = providerForId(env, call.provider ?? providerIdOf(env));
+  const botTwiml = tel.botTwiml(originOf(request, env, tel.webhookPrefix), call.twilio_call_sid, script.greeting);
   if (!botTwiml) {
     return { status: 501, body: { error: "The assistant is not available on this telephony provider." } };
   }

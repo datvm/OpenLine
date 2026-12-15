@@ -24,6 +24,7 @@ import {
   insertClient,
   insertMessage,
   isE164,
+  NUMBER_LABEL_MAX_LEN,
   listCalls,
   listClients,
   listConversations,
@@ -51,11 +52,12 @@ import {
   type UserRow,
 } from "./db";
 import { ensureNumbers, requireOutboundFrom } from "./numbers";
-import { fromEnv, prefixFromPath, providerForPrefix, providerIdOf } from "./telephony";
+import { fabricSubscriberAddress, fromEnv, prefixFromPath, providerForPrefix, providerIdOf } from "./telephony";
 import {
   handleDialComplete,
   handleIncomingSms,
   handleIncomingVoice,
+  handleJoinDevice,
   handleOutboundVoice,
   handleRecording,
   handleSmsStatus,
@@ -198,24 +200,29 @@ async function handleTelephony(
     return new Response("Forbidden", { status: 403 });
   }
 
+  const query = Object.fromEntries(new URL(request.url).searchParams);
+  const merged = { ...query, ...params };
+
   const rest = path.slice(prefix.length);
   switch (rest) {
     case "/voice/incoming":
-      return handleIncomingVoice(request, env, ctx, params);
+      return handleIncomingVoice(request, env, ctx, merged);
     case "/voice/dial-complete":
-      return handleDialComplete(request, env, params);
+      return handleDialComplete(request, env, merged);
     case "/voice/status":
-      return handleVoiceStatus(env, ctx, params);
+      return handleVoiceStatus(env, ctx, merged);
     case "/voice/relay-action":
-      return handleRelayAction(env, ctx, params);
+      return handleRelayAction(env, ctx, merged);
     case "/voice/recording":
-      return handleRecording(env, ctx, params);
+      return handleRecording(request, env, ctx, merged);
     case "/voice/outbound":
-      return handleOutboundVoice(request, env, params);
+      return handleOutboundVoice(request, env, merged);
+    case "/voice/join-device":
+      return handleJoinDevice(request, env);
     case "/sms/incoming":
-      return handleIncomingSms(env, ctx, params);
+      return handleIncomingSms(env, ctx, merged);
     case "/sms/status":
-      return handleSmsStatus(env, params);
+      return handleSmsStatus(env, merged);
     default:
       return new Response("Not Found", { status: 404 });
   }
@@ -351,7 +358,10 @@ async function handleApi(
         }
         parsed.push({
           e164,
-          label: typeof item.label === "string" && item.label.trim() ? item.label.trim() : null,
+          label:
+            typeof item.label === "string" && item.label.trim()
+              ? item.label.trim().slice(0, NUMBER_LABEL_MAX_LEN)
+              : null,
           isDefault: Boolean(item.isDefault),
         });
       }
@@ -538,11 +548,25 @@ async function handleApi(
     }
 
     if (method === "POST" && path === "/api/calls/outbound") {
-      const body = await readJson<{ to?: string; from?: string; sid?: string }>(request);
+      return json(
+        request,
+        { error: "Client-supplied CallSids are not stored. SignalWire outbound uses POST /api/calls/place." },
+        410,
+      );
+    }
+
+    if (method === "POST" && path === "/api/calls/place") {
+      if (providerIdOf(env) !== "signalwire") {
+        return json(
+          request,
+          { error: "POST /api/calls/place is SignalWire-only. Twilio Device.connect hits /twilio/voice/outbound." },
+          409,
+        );
+      }
+      const body = await readJson<{ to?: string; from?: string }>(request);
       const to = body.to?.trim() ?? "";
-      const sid = body.sid?.trim() ?? "";
-      if (!to || !sid) {
-        return json(request, { error: "to and sid are required" }, 400);
+      if (!isE164(to)) {
+        return json(request, { error: "to must be an E.164 number." }, 400);
       }
       const from = await requireOutboundFrom(env, body.from);
       if (!from.ok) {
@@ -552,10 +576,26 @@ async function handleApi(
       if (!("ok" in actor)) {
         return json(request, actor.body, actor.status);
       }
+      const tel = fromEnv(env);
+      const origin = tel.publicOrigin(request);
+      const identity = actor.client.identity;
+      const outboundUrl = `${origin}${tel.webhookPrefix}/voice/outbound?Dest=${encodeURIComponent(to)}&Identity=${encodeURIComponent(identity)}`;
+      const created = await tel.createCall({
+        To: fabricSubscriberAddress(identity),
+        From: from.from,
+        Url: outboundUrl,
+        Method: "POST",
+        StatusCallback: `${origin}${tel.webhookPrefix}/voice/status`,
+        StatusCallbackEvent: "initiated ringing answered completed",
+        Timeout: "60",
+      });
+      if (!created.ok) {
+        return json(request, { error: "Could not place the call." }, 502);
+      }
       const now = nowIso();
       await insertCall(env.DB, {
         id: crypto.randomUUID(),
-        twilio_call_sid: sid,
+        twilio_call_sid: created.sid,
         direction: "outbound",
         from_e164: from.from,
         to_e164: to,
@@ -566,9 +606,10 @@ async function handleApi(
         ended_at: null,
         duration_sec: null,
         updated_at: now,
+        provider: "signalwire",
       });
-      const call = await getCallByTwilioSid(env.DB, sid);
-      return json(request, { call: call ? toCall(call) : null }, 201);
+      const call = await getCallByTwilioSid(env.DB, created.sid);
+      return json(request, { call: call ? toCall(call) : null, sid: created.sid }, 201);
     }
 
     const transcriptMatch = path.match(/^\/api\/calls\/([^/]+)\/transcript$/);

@@ -362,15 +362,7 @@
 
   async function connect(e164, fromE164) {
     if (voice._provider === "signalwire") {
-      if (!voice._client) throw new Error("Voice is not initialized.");
-      const options = { audio: true, video: false };
-      if (fromE164) {
-        options.callerId = fromE164;
-        options.userVariables = { From: fromE164 };
-      }
-      const call = await voice._client.dial(e164, options);
-      bindSwCall(call);
-      return call?.id || call?.callId || call?.callSid || "";
+      throw new Error("SignalWire outbound is placed by the Worker, not Fabric dial.");
     }
     if (!voice._device) {
       throw new Error("Voice is not initialized.");

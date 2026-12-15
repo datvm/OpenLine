@@ -142,6 +142,8 @@ private fun Banners(repo: OpenLineRepository) {
     val unreachable by repo.unreachable.collectAsStateWithLifecycle()
     val voice by repo.voiceUi.collectAsStateWithLifecycle()
     val incoming by repo.incoming.collectAsStateWithLifecycle()
+    val me by repo.me.collectAsStateWithLifecycle()
+    val signalWire = me?.provider.equals("signalwire", ignoreCase = true)
     val scope = rememberCoroutineScope()
     if (unreachable) Note("API unreachable")
     banner?.let { Note(it) }
@@ -150,8 +152,17 @@ private fun Banners(repo: OpenLineRepository) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp)) {
             Text("Incoming call", fontWeight = FontWeight.SemiBold)
             Text(PhoneFormat.phone(call.fromE164), fontSize = 22.sp)
+            if (signalWire) {
+                Text(
+                    "This phone cannot take SignalWire audio. Answer from the web client.",
+                    color = androidx.compose.material3.MaterialTheme.colorScheme.secondary,
+                )
+            }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(onClick = { scope.launch { repo.answer(call.twilioCallSid) } }) { Text("Answer") }
+                Button(
+                    onClick = { scope.launch { repo.answer(call.twilioCallSid) } },
+                    enabled = !signalWire,
+                ) { Text("Answer") }
                 OutlinedButton(onClick = { scope.launch { repo.decline(call.twilioCallSid) } }) { Text("End") }
                 OutlinedButton(onClick = { scope.launch { repo.sendToVoicemail(call.twilioCallSid) } }) { Text("Voicemail") }
             }
@@ -213,6 +224,8 @@ private fun CallsScreen(repo: OpenLineRepository, modifier: Modifier) {
     val calls by repo.callList.collectAsStateWithLifecycle()
     val voice by repo.voiceUi.collectAsStateWithLifecycle()
     val busy by repo.busy.collectAsStateWithLifecycle()
+    val me by repo.me.collectAsStateWithLifecycle()
+    val signalWire = me?.provider.equals("signalwire", ignoreCase = true)
     var number by remember { mutableStateOf("") }
     var dialError by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
@@ -258,7 +271,7 @@ private fun CallsScreen(repo: OpenLineRepository, modifier: Modifier) {
                                 scope.launch { repo.dial(e164) }
                             }
                         },
-                        enabled = number.isNotBlank() && !voice.connected && !voice.calling && !busy,
+                        enabled = number.isNotBlank() && !voice.connected && !voice.calling && !busy && !signalWire,
                         modifier = Modifier.weight(1f),
                     ) { Text("Call") }
                 }
@@ -570,7 +583,7 @@ private fun SettingsScreen(repo: OpenLineRepository, signedIn: Boolean, modifier
                 TextButton(onClick = { openBatterySettings(context) }) { Text("Allow background activity") }
                 if (me?.provider.equals("signalwire", ignoreCase = true)) {
                     Text(
-                        "SignalWire device audio uses a Subscriber Access Token, not Twilio FCM. Household ring still works via OpenLine. Answer may need the app process alive.",
+                        "This Android build cannot take or place SignalWire audio. Household ring, SMS, End, and Voicemail still work. Answer and Call from the web client.",
                         modifier = Modifier.padding(20.dp),
                         color = androidx.compose.material3.MaterialTheme.colorScheme.secondary,
                     )

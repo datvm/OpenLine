@@ -199,6 +199,7 @@ HTTP method: **POST**. The carrier signs the full URL, so the console host must 
 | Status | `/twilio/voice/status` | `/signalwire/voice/status` |
 | Recording | `/twilio/voice/recording` | `/signalwire/voice/recording` |
 | Outbound app | `/twilio/voice/outbound` | `/signalwire/voice/outbound` |
+| Device join | Twilio Dial Client | `/signalwire/voice/join-device` |
 | SMS in / status | `/twilio/sms/incoming`, `/sms/status` | `/signalwire/sms/incoming`, `/sms/status` |
 | Relay WS | `/twilio/voice/relay` | omit (assistant is Twilio-only) |
 
@@ -218,7 +219,12 @@ Ring timeout is a `ctx.waitUntil` task (`scheduler.wait`, chunked at 30s so the 
 
 `/twilio/voice/dial-complete` is the Dial `action` after **Answer** (the winner is Dialed as one Client) and leftover Gather/Dial statuses from older park TwiML. If the row is still `ringing` → Say+Record voicemail. If already claimed → empty TwiML (do not kill Alice or an in-progress Record). Caller hangup uses the existing status callback.
 
-**Answer** is the only Dial. `POST /api/calls/:sid/answer` with `X-OpenLine-Client` claims `ringing` → `in-progress` for that identity (0 rows → 409, **no** Twilio update). On success the Worker updates the parent Call with `<Dial>` of **that one** Client (`answerOnBridge`, `timeout=20`, `action=dial-complete`, Client `statusCallback`, `<Parameter name="parentCallSid"/>`). The browser arms auto-accept for the next Twilio incoming (or `accept()`s if it is already present). If that Dial never connects, the action hangs up the parent.
+**Answer** is the only Dial. `POST /api/calls/:sid/answer` with `X-OpenLine-Client` claims `ringing` → `in-progress` for that identity (0 rows → 409, **no** REST update). On success:
+
+- **Twilio:** the Worker updates the parent Call with `<Dial>` of **that one** Client (`answerOnBridge`, `timeout=20`, `action=dial-complete`, Client `statusCallback`, `<Parameter name="parentCallSid"/>`). The browser arms auto-accept for the next Twilio incoming (or `accept()`s if it is already present).
+- **SignalWire:** cXML `<Dial>` has no Client noun, and Fabric SAT is not Verto. The Worker REST-creates a call to `/private/{identity}` whose Voice URL is `/signalwire/voice/join-device`, then redirects the PSTN parent into the same named `<Conference>`. The web client must be SAT-registered so it can answer that Fabric invite.
+
+If that Dial never connects, the action hangs up the parent. Hangup, park timeout, and recording fetch use the **provider stored on the call row** (and the webhook path prefix), not live `TELEPHONY_PROVIDER`, so an in-flight Twilio SID still talks to Twilio after cutover. Recording URLs are allowlisted (`api.twilio.com` / `recordings.twilio.com`, or `{space}.signalwire.com`).
 
 Hold music is household setting `settings.hold_music_url` (GET/PUT `/api/me` field `holdMusicUrl`). Default if empty: `https://s3.amazonaws.com/com.twilio.sounds.music/BusyStrings.mp3` (direct `audio/mpeg`). Must be a public http(s) URL Twilio can fetch.
 
@@ -352,7 +358,8 @@ Confirm `observability.enabled` and `observability.traces.enabled` remain `true`
 | GET | `/api/conversations/:id/messages` | Thread. Outbound messages include `deliveryStatus` (`queued`, `sending`, `sent`, `delivered`, `undelivered`, `failed`) |
 | POST | `/api/sms` | `{ to, body, from? }` via the active provider. Omit `from` → default household line. Unknown `from` is 400. Always stores a row. Immediate failure is `deliveryStatus: failed` (HTTP 201) with `errorMessage`. Success stores the provider status and requests `{prefix}/sms/status` |
 | GET | `/api/calls` | Recent first, limit 100 |
-| POST | `/api/calls/outbound` | `{ to, sid, from? }` — insert an outbound history row when Fabric `dial()` never hits `/voice/outbound` |
+| POST | `/api/calls/outbound` | Removed (410). Do not insert client-supplied CallSids. |
+| POST | `/api/calls/place` | SignalWire only: `{ to, from? }`. REST-creates a Compatibility call to `/private/{identity}` whose Url is `/signalwire/voice/outbound?Dest=&Identity=`. 409 on Twilio. |
 | GET | `/api/voice/token` | Header `X-OpenLine-Client: <identity>` or `?identity=`. Returns `{ token, identity, ttlSec, provider }`. Twilio JWT VoiceGrant or SignalWire Fabric SAT keyed to `clients.identity` |
 | GET | `/api/voicemails` | Includes `fromE164` and `listenedAt` (null until played) |
 | GET | `/api/voicemails/:id/audio` | Streams from R2 |
@@ -375,7 +382,7 @@ Never delete Twilio config. Rolling back is `TELEPHONY_PROVIDER=twilio` plus Twi
 5. Point **every** SignalWire number at the same `/signalwire/…` URLs. Place a test inbound/outbound/SMS/voicemail.
 6. Set `TELEPHONY_PROVIDER=signalwire` in wrangler vars. Add lines in Settings (or let inbound upsert). Clients pick up `provider` on the next token (reload web; Android re-register).
 7. Extra lines: buy/port on SignalWire, same webhooks, add in Settings, pick From on compose/keypad.
-8. Keep the Twilio number parked or cancel later. No SID backfill; in-flight Twilio CallSids remain valid on the Twilio provider only.
+8. Keep the Twilio number parked or cancel later. No SID backfill. In-flight Twilio CallSids stay on `calls.provider=twilio` so hangup/recording/park timeout keep using Twilio REST even after `TELEPHONY_PROVIDER=signalwire`. SignalWire webhooks require `SIGNALWIRE_SIGNING_KEY` (the API token is not a fallback).
 
 Porting a DID between vendors is **ops**, outside the Worker. After adding a number in the carrier console, add it in OpenLine Settings (or let the first inbound upsert it, then set default/label).
 - CPU budget is tight (~10 ms on the free bundled model). Voicemail recordings (max 180s) are read into an ArrayBuffer then stored in R2 — Twilio media is often chunked with no Content-Length, which R2 `put()` rejects. The Worker does not transcode audio. Gemini calls are `fetch` (I/O), and replies are short text.

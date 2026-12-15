@@ -45,5 +45,19 @@ export function createMemoryD1(): D1Database {
     prepare(sql: string) {
       return statement(sql, []);
     },
+    async batch(statements: Array<{ run: () => Promise<{ success: boolean; meta: { changes: number } }> }>) {
+      db.exec("BEGIN");
+      try {
+        const results = [];
+        for (const stmt of statements) {
+          results.push(await stmt.run());
+        }
+        db.exec("COMMIT");
+        return results;
+      } catch (error) {
+        db.exec("ROLLBACK");
+        throw error;
+      }
+    },
   } as unknown as D1Database;
 }

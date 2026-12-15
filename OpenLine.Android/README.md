@@ -28,11 +28,11 @@ While "Keep this phone ready for calls" is on, a foreground service polls `/api/
 
 Answer does three things, in order:
 
-1. Register this client (`GET /api/voice/token`). Twilio then `Voice.register`s on FCM; SignalWire stores the SAT.
-2. `POST /api/calls/:sid/answer` with `X-OpenLine-Client`. A 409 means someone else won.
-3. Accept the media invite for this identity. Twilio: FCM `CallInvite` after the Worker Dials the winning client. SignalWire: Client invite while the app process is alive (locked-phone audio is the same class of problem as web).
+1. Register this client (`GET /api/voice/token`). Twilio then `Voice.register`s on FCM. The SignalWire stub does **not** report registered (there is no Java 17 Fabric Voice SDK on this build).
+2. `POST /api/calls/:sid/answer` with `X-OpenLine-Client`. A 409 means someone else won. On SignalWire, Answer and Call are disabled so this phone cannot win a claim with no audio.
+3. Accept the media invite for this identity. Twilio: FCM `CallInvite` after the Worker Dials the winning client.
 
-End call while ringing is `POST /api/calls/:sid/hangup`. Voicemail is `POST /api/calls/:sid/voicemail`. Outbound calls pass `To` and `From` (the selected household line). Twilio uses the TwiML App path; SignalWire Fabric `dial()` records history via `POST /api/calls/outbound` when the Compatibility outbound webhook does not fire.
+End call while ringing is `POST /api/calls/:sid/hangup`. Voicemail is `POST /api/calls/:sid/voicemail`. Outbound calls pass `To` and `From` (the selected household line). Twilio uses the TwiML App path. SignalWire outbound is `POST /api/calls/place` from the web client.
 
 ## Firebase and the Twilio push credential
 
