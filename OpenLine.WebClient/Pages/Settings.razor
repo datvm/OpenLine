@@ -325,6 +325,7 @@
     private bool _numbersHydrated;
     private string _newOwnerEmail = "";
     private string? _ownersError;
+    private bool _ownerAdminRequested;
     private bool _operatorHydrated;
     private bool _operatorSaved;
     private string? _operatorError;
@@ -387,7 +388,7 @@
     protected override async Task OnInitializedAsync()
     {
         await State.LoadClientsAsync();
-        await State.LoadOwnerAdminAsync();
+        await EnsureOwnerAdminAsync();
         HydrateFromMe();
         HydrateOperator();
     }
@@ -398,6 +399,17 @@
         HydrateNumbers();
         HydrateOperator();
         InvokeAsync(StateHasChanged);
+        if (!_ownerAdminRequested && State.IsOwner)
+            InvokeAsync(EnsureOwnerAdminAsync);
+    }
+
+    // MainLayout loads Me concurrently, so on a direct visit Me may arrive after this page initializes.
+    private async Task EnsureOwnerAdminAsync()
+    {
+        if (_ownerAdminRequested || !State.IsOwner)
+            return;
+        _ownerAdminRequested = true;
+        await State.LoadOwnerAdminAsync();
     }
 
     private void HydrateFromMe()
