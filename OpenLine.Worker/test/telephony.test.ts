@@ -1,12 +1,21 @@
 import { createHmac } from "node:crypto";
 import { describe, expect, it } from "vitest";
-import { hangupCall, handCallToBot } from "../src/call-actions";
-import { getCallByTwilioSid, getClientByIdentity, insertCall, insertClient, upsertUser } from "../src/db";
+import { answerCall, hangupCall, handCallToBot } from "../src/call-actions";
+import {
+  getCallByTwilioSid,
+  getClientByIdentity,
+  insertCall,
+  insertClient,
+  setClientFabricAddress,
+  upsertUser,
+} from "../src/db";
 import worker from "../src/index";
 import {
   dialClientTwimlXml,
   fabricSubscriberAddress,
+  fabricSubscriberReference,
   fromEnv,
+  matchSubscriberResourceId,
   pickFabricAddress,
   recordingUrlAllowed,
   signalwireProvider,
@@ -127,9 +136,25 @@ describe("provider REST and XML", () => {
     expect(deviceXml).not.toContain("<Client");
     expect(deviceXml).not.toContain("<Verto");
     expect(fabricSubscriberAddress("Alice_web_ab12")).toBe("/private/alice_web_ab12");
+    expect(fabricSubscriberReference("Alice_web_ab12")).toBe("alice_web_ab12@openline.invalid");
     expect(pickFabricAddress([{ canonical_uri: "/public/x" }, { canonical_uri: "/private/alice_web_ab12" }])).toBe(
       "/private/alice_web_ab12",
     );
+    expect(
+      matchSubscriberResourceId(
+        [
+          {
+            id: "resource-1",
+            subscriber: { id: "inner-1", email: "other@openline.invalid" },
+          },
+          {
+            id: "resource-2",
+            subscriber: { id: "inner-2", email: "alice_web_ab12@openline.invalid" },
+          },
+        ],
+        "alice_web_ab12@openline.invalid",
+      ),
+    ).toBe("resource-2");
     expect(recordingUrlAllowed("twilio", "https://api.twilio.com/2010-04-01/Accounts/AC1/Recordings/RE1")).toBe(true);
     expect(recordingUrlAllowed("signalwire", "https://api.twilio.com/2010-04-01/Accounts/AC1/Recordings/RE1", "example")).toBe(
       false,
@@ -143,7 +168,7 @@ describe("provider REST and XML", () => {
     ).toBe(true);
   });
 
-  it("mints a Fabric SAT with the client identity as reference", async () => {
+  it("mints a Fabric SAT then lists addresses by resource id, not SAT subscriber_id", async () => {
     const env = testEnv(createMemoryD1(), {
       TELEPHONY_PROVIDER: "signalwire",
       SIGNALWIRE_SPACE: "example",
@@ -151,19 +176,34 @@ describe("provider REST and XML", () => {
       SIGNALWIRE_API_TOKEN: "api-token",
     });
     const original = globalThis.fetch;
-    const captured: { url: string; body: string; auth: string | null } = { url: "", body: "", auth: null };
+    const captured: { url: string; method: string; body: string }[] = [];
     globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
-      const headers = new Headers(init?.headers);
-      if (url.includes("/addresses")) {
+      const method = init?.method ?? "GET";
+      const body = typeof init?.body === "string" ? init.body : "";
+      captured.push({ url, method, body });
+      if (url.includes("/api/fabric/subscribers/tokens")) {
+        return Response.json({ token: "sat-token", subscriber_id: "inner-sub-1" });
+      }
+      if (url.includes("/api/fabric/resources/subscribers") && url.includes("/addresses")) {
+        expect(url).toContain("/subscribers/resource-2/addresses");
+        expect(url).not.toContain("inner-sub-1");
         return Response.json({
           data: [{ canonical_uri: "/private/alice-web-ab12", name: "alice-web-ab12" }],
         });
       }
-      captured.url = url;
-      captured.body = typeof init?.body === "string" ? init.body : "";
-      captured.auth = headers.get("Authorization");
-      return Response.json({ token: "sat-token", subscriber_id: "sub-1" });
+      if (url.includes("/api/fabric/resources/subscribers") && method === "GET") {
+        return Response.json({
+          data: [
+            { id: "resource-1", subscriber: { id: "inner-other", email: "other@openline.invalid" } },
+            {
+              id: "resource-2",
+              subscriber: { id: "inner-sub-1", email: "alice_web_ab12@openline.invalid" },
+            },
+          ],
+        });
+      }
+      throw new Error(`unexpected fetch ${method} ${url}`);
     };
     try {
       const issued = await signalwireProvider(env).issueVoiceToken("alice_web_ab12");
@@ -173,9 +213,60 @@ describe("provider REST and XML", () => {
         provider: "signalwire",
         fabricAddress: "/private/alice-web-ab12",
       });
-      expect(captured.url).toBe("https://example.signalwire.com/api/fabric/subscribers/tokens");
-      expect(JSON.parse(captured.body || "{}")).toMatchObject({ reference: "alice_web_ab12@openline.invalid" });
-      expect(captured.auth).toMatch(/^Basic /);
+      expect(captured[0]?.url).toBe("https://example.signalwire.com/api/fabric/subscribers/tokens");
+      expect(JSON.parse(captured[0]?.body || "{}")).toMatchObject({
+        reference: "alice_web_ab12@openline.invalid",
+      });
+      expect(captured.some((call) => call.url.includes("/subscribers/inner-sub-1/"))).toBe(false);
+    } finally {
+      globalThis.fetch = original;
+    }
+  });
+
+  it("creates a Fabric subscriber resource when the list has no matching email", async () => {
+    const env = testEnv(createMemoryD1(), {
+      TELEPHONY_PROVIDER: "signalwire",
+      SIGNALWIRE_SPACE: "example",
+      SIGNALWIRE_PROJECT_ID: "PJabc",
+      SIGNALWIRE_API_TOKEN: "api-token",
+    });
+    const original = globalThis.fetch;
+    const captured: { url: string; method: string; body: string }[] = [];
+    globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      const method = init?.method ?? "GET";
+      const body = typeof init?.body === "string" ? init.body : "";
+      captured.push({ url, method, body });
+      if (url.includes("/api/fabric/subscribers/tokens")) {
+        return Response.json({ token: "sat-token", subscriber_id: "inner-sub-1" });
+      }
+      if (url.includes("/api/fabric/resources/subscribers") && url.includes("/addresses")) {
+        expect(url).toContain("/subscribers/created-resource/addresses");
+        return Response.json({ data: [{ canonical_uri: "/private/bob-web" }] });
+      }
+      if (url.includes("/api/fabric/resources/subscribers") && method === "POST") {
+        expect(JSON.parse(body)).toMatchObject({
+          email: "bob_web_ab12@openline.invalid",
+          display_name: "bob_web_ab12",
+        });
+        return Response.json({ id: "created-resource" }, { status: 201 });
+      }
+      if (url.includes("/api/fabric/resources/subscribers") && method === "GET") {
+        return Response.json({ data: [] });
+      }
+      throw new Error(`unexpected fetch ${method} ${url}`);
+    };
+    try {
+      const issued = await signalwireProvider(env).issueVoiceToken("bob_web_ab12");
+      expect(issued).toEqual({
+        token: "sat-token",
+        ttlSec: 3600,
+        provider: "signalwire",
+        fabricAddress: "/private/bob-web",
+      });
+      expect(captured.some((call) => call.method === "POST" && call.url.endsWith("/resources/subscribers"))).toBe(
+        true,
+      );
     } finally {
       globalThis.fetch = original;
     }
@@ -252,6 +343,120 @@ describe("webhook prefixes", () => {
     expect(call?.status).toBe("ringing");
     expect(call?.to_e164).toBe("+15555550199");
     expect(call?.provider).toBe("signalwire");
+  });
+});
+
+describe("SignalWire answer without fabric_address", () => {
+  it("returns 409 before claiming so the caller keeps ringing", async () => {
+    const db = createMemoryD1();
+    const env = testEnv(db, {
+      TELEPHONY_PROVIDER: "signalwire",
+      SIGNALWIRE_SPACE: "example",
+      SIGNALWIRE_PROJECT_ID: "PJabc",
+      SIGNALWIRE_API_TOKEN: "api-token",
+    });
+    await upsertUser(db, "ada@house.test", "Ada");
+    await insertClient(db, {
+      id: "c1",
+      user_email: "ada@house.test",
+      identity: "ada_web_ab12",
+      label: "Web",
+      last_seen: "2026-12-15T00:00:00.000Z",
+    });
+    await insertCall(db, {
+      id: "call1",
+      twilio_call_sid: "CA_ring",
+      direction: "inbound",
+      from_e164: "+15555551000",
+      to_e164: "+15555550199",
+      status: "ringing",
+      answered_by_email: null,
+      answered_by_identity: null,
+      started_at: "2026-12-15T00:00:00.000Z",
+      ended_at: null,
+      duration_sec: null,
+      updated_at: "2026-12-15T00:00:00.000Z",
+      provider: "signalwire",
+    });
+    const captured: string[] = [];
+    const original = globalThis.fetch;
+    globalThis.fetch = async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      captured.push(url);
+      return new Response("{}", { status: 200 });
+    };
+    try {
+      const client = await getClientByIdentity(db, "ada_web_ab12");
+      if (!client) {
+        throw new Error("missing client");
+      }
+      const result = await answerCall(env, new Request(`${ORIGIN}/api/calls/CA_ring/answer`), "CA_ring", client);
+      expect(result.status).toBe(409);
+      expect((result.body as { error: string }).error).toBe("This device isn't registered for SignalWire yet");
+      expect(await getCallByTwilioSid(db, "CA_ring")).toMatchObject({ status: "ringing" });
+      expect(captured).toHaveLength(0);
+    } finally {
+      globalThis.fetch = original;
+    }
+  });
+
+  it("answers when the device has a stored Fabric address", async () => {
+    const db = createMemoryD1();
+    const env = testEnv(db, {
+      TELEPHONY_PROVIDER: "signalwire",
+      SIGNALWIRE_SPACE: "example",
+      SIGNALWIRE_PROJECT_ID: "PJabc",
+      SIGNALWIRE_API_TOKEN: "api-token",
+      SIGNALWIRE_PHONE_NUMBER: "+15555550199",
+    });
+    await upsertUser(db, "ada@house.test", "Ada");
+    await insertClient(db, {
+      id: "c1",
+      user_email: "ada@house.test",
+      identity: "ada_web_ab12",
+      label: "Web",
+      last_seen: "2026-12-15T00:00:00.000Z",
+    });
+    await setClientFabricAddress(db, "ada_web_ab12", "/private/ada-web-ab12");
+    await insertCall(db, {
+      id: "call1",
+      twilio_call_sid: "CA_ring",
+      direction: "inbound",
+      from_e164: "+15555551000",
+      to_e164: "+15555550199",
+      status: "ringing",
+      answered_by_email: null,
+      answered_by_identity: null,
+      started_at: "2026-12-15T00:00:00.000Z",
+      ended_at: null,
+      duration_sec: null,
+      updated_at: "2026-12-15T00:00:00.000Z",
+      provider: "signalwire",
+    });
+    const captured: { url: string; body: string }[] = [];
+    const original = globalThis.fetch;
+    globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      captured.push({ url, body: typeof init?.body === "string" ? init.body : String(init?.body ?? "") });
+      if (url.includes("/Calls.json")) {
+        return Response.json({ sid: "CA_device" }, { status: 201 });
+      }
+      return new Response("{}", { status: 200 });
+    };
+    try {
+      const client = await getClientByIdentity(db, "ada_web_ab12");
+      if (!client) {
+        throw new Error("missing client");
+      }
+      const result = await answerCall(env, new Request(`${ORIGIN}/api/calls/CA_ring/answer`), "CA_ring", client);
+      expect(result.status).toBe(200);
+      expect((await getCallByTwilioSid(db, "CA_ring"))?.status).toBe("in-progress");
+      expect(captured.some((call) => call.body.includes("To=%2Fprivate%2Fada-web-ab12") || call.body.includes("To=/private/ada-web-ab12"))).toBe(
+        true,
+      );
+    } finally {
+      globalThis.fetch = original;
+    }
   });
 });
 

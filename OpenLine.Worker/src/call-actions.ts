@@ -10,7 +10,7 @@ import {
   type CallRow,
   type ClientRow,
 } from "./db";
-import { providerForId, providerIdOf } from "./telephony";
+import { isFabricAddress, providerForId, providerIdOf } from "./telephony";
 import {
   hangupTwilioCall,
   originOf,
@@ -77,6 +77,18 @@ function claimedRow(
   return { ...call, ...patch };
 }
 
+/** SignalWire Answer must not claim (and then hang up) a device with no Fabric address. */
+function signalWireDeviceUnregistered(env: Env, call: CallRow, actor: ClientRow): CallActionBody | null {
+  const provider = call.provider ?? providerIdOf(env);
+  if (provider !== "signalwire") {
+    return null;
+  }
+  if (isFabricAddress(actor.fabric_address)) {
+    return null;
+  }
+  return { status: 409, body: { error: "This device isn't registered for SignalWire yet" } };
+}
+
 /** First writer wins: ringing → in-progress, then Twilio Dials only this Client. */
 export async function answerCall(
   env: Env,
@@ -103,6 +115,11 @@ export async function answerCall(
 
   if (call.status !== "ringing") {
     return conflict(call, "Call is no longer ringing.");
+  }
+
+  const unregistered = signalWireDeviceUnregistered(env, call, actor);
+  if (unregistered) {
+    return unregistered;
   }
 
   const now = nowIso();
@@ -240,6 +257,11 @@ async function takeOverBotCall(
   call: CallRow,
   actor: ClientRow,
 ): Promise<CallActionBody> {
+  const unregistered = signalWireDeviceUnregistered(env, call, actor);
+  if (unregistered) {
+    return unregistered;
+  }
+
   const now = nowIso();
   const claimed = await transitionCall(env.DB, call.twilio_call_sid, ["bot"], "in-progress", {
     updatedAt: now,

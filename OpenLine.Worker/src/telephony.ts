@@ -68,6 +68,35 @@ export function fabricSubscriberAddress(identity: string): string {
   return `/private/${slug}`;
 }
 
+/** SAT `reference` and Fabric subscriber email. Not a callable address. */
+export function fabricSubscriberReference(identity: string): string {
+  return `${identity.trim().toLowerCase()}@openline.invalid`;
+}
+
+export type FabricSubscriberResource = {
+  id?: string | null;
+  subscriber?: { id?: string | null; email?: string | null };
+};
+
+/** Addresses lookup takes the outer resource `id`, not inner `subscriber.id`. */
+export function matchSubscriberResourceId(
+  rows: FabricSubscriberResource[],
+  email: string,
+): string | null {
+  const want = email.trim().toLowerCase();
+  if (!want) {
+    return null;
+  }
+  for (const row of rows) {
+    const rowEmail = (row.subscriber?.email ?? "").trim().toLowerCase();
+    const id = typeof row.id === "string" ? row.id.trim() : "";
+    if (rowEmail === want && id) {
+      return id;
+    }
+  }
+  return null;
+}
+
 export function pickFabricAddress(
   addresses: Array<{ canonical_uri?: string | null; name?: string | null }>,
 ): string | null {
@@ -219,27 +248,155 @@ function asErrorCode(value: unknown): string | null {
   return null;
 }
 
+async function fetchJson(
+  url: string,
+  init: RequestInit,
+): Promise<{ ok: boolean; status: number; body: Record<string, unknown> }> {
+  const response = await fetch(url, init);
+  let body: Record<string, unknown> = {};
+  try {
+    body = (await response.json()) as Record<string, unknown>;
+  } catch {
+    body = {};
+  }
+  return { ok: response.ok, status: response.status, body };
+}
+
+function fabricBasicHeaders(basic: string): HeadersInit {
+  return { Authorization: `Basic ${basic}` };
+}
+
+async function listSubscriberResourceId(
+  space: string,
+  basic: string,
+  email: string,
+): Promise<string | null> {
+  let url: string | null =
+    `https://${space}.signalwire.com/api/fabric/resources/subscribers?page_size=50`;
+  for (let page = 0; url && page < 10; page++) {
+    let result: { ok: boolean; status: number; body: Record<string, unknown> };
+    try {
+      result = await fetchJson(url, { headers: fabricBasicHeaders(basic) });
+    } catch (error) {
+      console.error(
+        JSON.stringify({
+          message: "signalwire fabric subscriber list failed",
+          error: error instanceof Error ? error.message : "network",
+        }),
+      );
+      return null;
+    }
+    if (!result.ok) {
+      console.error(
+        JSON.stringify({
+          message: "signalwire fabric subscriber list failed",
+          status: result.status,
+        }),
+      );
+      return null;
+    }
+    const rows = Array.isArray(result.body.data) ? (result.body.data as FabricSubscriberResource[]) : [];
+    const match = matchSubscriberResourceId(rows, email);
+    if (match) {
+      return match;
+    }
+    const links = result.body.links as { next?: string | null } | undefined;
+    const next = typeof links?.next === "string" ? links.next.trim() : "";
+    url = next || null;
+  }
+  return null;
+}
+
+async function createSubscriberResource(
+  space: string,
+  basic: string,
+  email: string,
+  identity: string,
+): Promise<string | null> {
+  let result: { ok: boolean; status: number; body: Record<string, unknown> };
+  try {
+    result = await fetchJson(`https://${space}.signalwire.com/api/fabric/resources/subscribers`, {
+      method: "POST",
+      headers: {
+        ...fabricBasicHeaders(basic),
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ email, display_name: identity }),
+    });
+  } catch (error) {
+    console.error(
+      JSON.stringify({
+        message: "signalwire fabric subscriber create failed",
+        error: error instanceof Error ? error.message : "network",
+      }),
+    );
+    return null;
+  }
+  const id = typeof result.body.id === "string" ? result.body.id.trim() : "";
+  if (result.ok && id) {
+    return id;
+  }
+  console.error(
+    JSON.stringify({
+      message: "signalwire fabric subscriber create failed",
+      status: result.status,
+    }),
+  );
+  return null;
+}
+
+async function resolveSubscriberResourceId(
+  space: string,
+  basic: string,
+  email: string,
+  identity: string,
+): Promise<string | null> {
+  const existing = await listSubscriberResourceId(space, basic, email);
+  if (existing) {
+    return existing;
+  }
+  const created = await createSubscriberResource(space, basic, email, identity);
+  if (created) {
+    return created;
+  }
+  return listSubscriberResourceId(space, basic, email);
+}
+
 async function fetchSubscriberAddress(
   space: string,
   basic: string | null,
-  subscriberId: string,
+  resourceId: string,
 ): Promise<string | null> {
-  if (!basic || !space || !subscriberId) {
+  if (!basic || !space || !resourceId) {
     return null;
   }
   try {
-    const response = await fetch(
-      `https://${space}.signalwire.com/api/fabric/resources/subscribers/${encodeURIComponent(subscriberId)}/addresses`,
-      { headers: { Authorization: `Basic ${basic}` } },
+    const result = await fetchJson(
+      `https://${space}.signalwire.com/api/fabric/resources/subscribers/${encodeURIComponent(resourceId)}/addresses`,
+      { headers: fabricBasicHeaders(basic) },
     );
-    if (!response.ok) {
+    if (!result.ok) {
+      console.error(
+        JSON.stringify({
+          message: "signalwire fabric addresses lookup failed",
+          status: result.status,
+          resourceId,
+        }),
+      );
       return null;
     }
-    const payload = (await response.json()) as {
-      data?: Array<{ canonical_uri?: string | null; name?: string | null }>;
-    };
-    return pickFabricAddress(payload.data ?? []);
-  } catch {
+    const data = Array.isArray(result.body.data)
+      ? (result.body.data as Array<{ canonical_uri?: string | null; name?: string | null }>)
+      : [];
+    return pickFabricAddress(data);
+  } catch (error) {
+    console.error(
+      JSON.stringify({
+        message: "signalwire fabric addresses lookup failed",
+        error: error instanceof Error ? error.message : "network",
+        resourceId,
+      }),
+    );
     return null;
   }
 }
@@ -600,7 +757,7 @@ export function signalwireProvider(env: Env): TelephonyProvider {
             "Content-Type": "application/json",
           },
           body: JSON.stringify({
-            reference: `${identity.trim().toLowerCase()}@openline.invalid`,
+            reference: fabricSubscriberReference(identity),
             expire_at: Math.floor(Date.now() / 1000) + TOKEN_TTL_SEC,
           }),
         });
@@ -619,9 +776,18 @@ export function signalwireProvider(env: Env): TelephonyProvider {
           status: response.ok ? 503 : response.status >= 500 ? 502 : 503,
         };
       }
-      const fabricAddress = payload.subscriber_id
-        ? await fetchSubscriberAddress(space, basic, payload.subscriber_id)
-        : null;
+      const reference = fabricSubscriberReference(identity);
+      const resourceId = basic ? await resolveSubscriberResourceId(space, basic, reference, identity) : null;
+      const fabricAddress = resourceId ? await fetchSubscriberAddress(space, basic, resourceId) : null;
+      if (!fabricAddress) {
+        console.error(
+          JSON.stringify({
+            message: "signalwire fabric address missing after SAT mint",
+            identity,
+            resourceId,
+          }),
+        );
+      }
       return {
         token: payload.token,
         ttlSec: TOKEN_TTL_SEC,
