@@ -142,6 +142,8 @@ private fun Banners(repo: OpenLineRepository) {
     val unreachable by repo.unreachable.collectAsStateWithLifecycle()
     val voice by repo.voiceUi.collectAsStateWithLifecycle()
     val incoming by repo.incoming.collectAsStateWithLifecycle()
+    val me by repo.me.collectAsStateWithLifecycle()
+    val signalWire = me?.provider.equals("signalwire", ignoreCase = true)
     val scope = rememberCoroutineScope()
     if (unreachable) Note("API unreachable")
     banner?.let { Note(it) }
@@ -150,8 +152,17 @@ private fun Banners(repo: OpenLineRepository) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp)) {
             Text("Incoming call", fontWeight = FontWeight.SemiBold)
             Text(PhoneFormat.phone(call.fromE164), fontSize = 22.sp)
+            if (signalWire) {
+                Text(
+                    "This phone cannot take SignalWire audio. Answer from the web client.",
+                    color = androidx.compose.material3.MaterialTheme.colorScheme.secondary,
+                )
+            }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(onClick = { scope.launch { repo.answer(call.twilioCallSid) } }) { Text("Answer") }
+                Button(
+                    onClick = { scope.launch { repo.answer(call.twilioCallSid) } },
+                    enabled = !signalWire,
+                ) { Text("Answer") }
                 OutlinedButton(onClick = { scope.launch { repo.decline(call.twilioCallSid) } }) { Text("End") }
                 OutlinedButton(onClick = { scope.launch { repo.sendToVoicemail(call.twilioCallSid) } }) { Text("Voicemail") }
             }
@@ -213,6 +224,8 @@ private fun CallsScreen(repo: OpenLineRepository, modifier: Modifier) {
     val calls by repo.callList.collectAsStateWithLifecycle()
     val voice by repo.voiceUi.collectAsStateWithLifecycle()
     val busy by repo.busy.collectAsStateWithLifecycle()
+    val me by repo.me.collectAsStateWithLifecycle()
+    val signalWire = me?.provider.equals("signalwire", ignoreCase = true)
     var number by remember { mutableStateOf("") }
     var dialError by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
@@ -229,6 +242,7 @@ private fun CallsScreen(repo: OpenLineRepository, modifier: Modifier) {
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
             )
             dialError?.let { Text(it, modifier = Modifier.padding(horizontal = 20.dp), color = androidx.compose.material3.MaterialTheme.colorScheme.error) }
+            FromPicker(repo)
         }
         item {
             Column(Modifier.padding(horizontal = 20.dp, vertical = 8.dp)) {
@@ -257,7 +271,7 @@ private fun CallsScreen(repo: OpenLineRepository, modifier: Modifier) {
                                 scope.launch { repo.dial(e164) }
                             }
                         },
-                        enabled = number.isNotBlank() && !voice.connected && !voice.calling && !busy,
+                        enabled = number.isNotBlank() && !voice.connected && !voice.calling && !busy && !signalWire,
                         modifier = Modifier.weight(1f),
                     ) { Text("Call") }
                 }
@@ -314,6 +328,7 @@ private fun MessagesScreen(repo: OpenLineRepository, onOpen: (String) -> Unit, m
         item {
             Text("Messages", fontSize = 28.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(20.dp, 12.dp, 20.dp, 4.dp))
             OutlinedTextField(to, { to = it }, Modifier.fillMaxWidth().padding(horizontal = 20.dp), label = { Text("To") }, singleLine = true)
+            FromPicker(repo)
             OutlinedTextField(body, { body = it }, Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp), label = { Text("Message") })
             Button(
                 onClick = {
@@ -358,6 +373,7 @@ private fun ThreadScreen(repo: OpenLineRepository, conversationId: String, onBac
     Column(modifier.fillMaxSize()) {
         TextButton(onClick = onBack) { Text("Back") }
         Text(PhoneFormat.phone(peer), fontSize = 24.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(horizontal = 20.dp))
+        FromPicker(repo)
         LazyColumn(Modifier.weight(1f).fillMaxWidth()) {
             items(thread, key = { it.id }) { message ->
                 val outbound = message.direction.equals("outbound", ignoreCase = true)
@@ -565,13 +581,20 @@ private fun SettingsScreen(repo: OpenLineRepository, signedIn: Boolean, modifier
                 }
                 TextButton(onClick = { openFullScreenSettings(context) }) { Text("Allow full-screen incoming calls") }
                 TextButton(onClick = { openBatterySettings(context) }) { Text("Allow background activity") }
-                if (!com.openline.phone.OpenLineApp.instance.firebaseReady) {
+                if (me?.provider.equals("signalwire", ignoreCase = true)) {
+                    Text(
+                        "This Android build cannot take or place SignalWire audio. Household ring, SMS, End, and Voicemail still work. Answer and Call from the web client.",
+                        modifier = Modifier.padding(20.dp),
+                        color = androidx.compose.material3.MaterialTheme.colorScheme.secondary,
+                    )
+                } else if (!com.openline.phone.OpenLineApp.instance.firebaseReady) {
                     Text(
                         "Audio after Answer needs google-services.json from the Firebase project registered in Twilio.",
                         modifier = Modifier.padding(20.dp),
                         color = androidx.compose.material3.MaterialTheme.colorScheme.secondary,
                     )
                 }
+                NumbersEditor(repo)
                 Text("Sessions", fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(20.dp, 12.dp, 20.dp, 4.dp))
             }
             items(devices, key = { it.id }) { device ->
@@ -594,6 +617,89 @@ private fun SettingsScreen(repo: OpenLineRepository, signedIn: Boolean, modifier
         }
     }
 }
+
+@Composable
+private fun FromPicker(repo: OpenLineRepository) {
+    val numbers by repo.numbers.collectAsStateWithLifecycle()
+    val selected by repo.selectedFrom.collectAsStateWithLifecycle()
+    if (numbers.size <= 1) return
+    Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp)) {
+        Text("From", fontWeight = FontWeight.Medium)
+        numbers.forEach { number ->
+            val label = if (number.label.isNullOrBlank()) {
+                PhoneFormat.phone(number.e164)
+            } else {
+                "${number.label} (${PhoneFormat.phone(number.e164)})"
+            }
+            TextButton(onClick = { repo.setSelectedFrom(number.e164) }) {
+                Text(if (number.e164 == selected) "● $label" else label)
+            }
+        }
+    }
+}
+
+@Composable
+private fun NumbersEditor(repo: OpenLineRepository) {
+    val numbers by repo.numbers.collectAsStateWithLifecycle()
+    val me by repo.me.collectAsStateWithLifecycle()
+    val scope = rememberCoroutineScope()
+    var drafts by remember { mutableStateOf(listOf(HouseholdNumberDraft("", "", true))) }
+    var hydrated by remember { mutableStateOf(false) }
+    LaunchedEffect(numbers) {
+        if (numbers.isNotEmpty()) {
+            drafts = numbers.map { HouseholdNumberDraft(it.e164, it.label.orEmpty(), it.isDefault) }
+            hydrated = true
+        } else if (!hydrated && !me?.defaultE164.isNullOrBlank()) {
+            drafts = listOf(HouseholdNumberDraft(me?.defaultE164.orEmpty(), "", true))
+            hydrated = true
+        }
+    }
+    Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp)) {
+        Text("Household numbers", fontWeight = FontWeight.SemiBold)
+        Text(
+            "Provider: ${me?.provider ?: "twilio"}. Every listed E.164 belongs to this provider.",
+            fontSize = 13.sp,
+            color = androidx.compose.material3.MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        drafts.forEachIndexed { index, draft ->
+            OutlinedTextField(
+                draft.e164,
+                { value -> drafts = drafts.toMutableList().also { it[index] = it[index].copy(e164 = value) } },
+                Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                label = { Text("Number") },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+            )
+            OutlinedTextField(
+                draft.label,
+                { value -> drafts = drafts.toMutableList().also { it[index] = it[index].copy(label = value) } },
+                Modifier.fillMaxWidth(),
+                label = { Text("Label") },
+                singleLine = true,
+            )
+            ToggleRow("Default", draft.isDefault) { checked ->
+                drafts = drafts.mapIndexed { i, row -> row.copy(isDefault = if (checked) i == index else false) }
+            }
+            if (drafts.size > 1) {
+                TextButton(onClick = { drafts = drafts.filterIndexed { i, _ -> i != index }.let { list ->
+                    if (list.none { it.isDefault } && list.isNotEmpty()) list.toMutableList().also { it[0] = it[0].copy(isDefault = true) } else list
+                } }) { Text("Remove") }
+            }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(onClick = { drafts = drafts + HouseholdNumberDraft("", "", false) }) { Text("Add number") }
+            Button(onClick = {
+                val parsed = drafts.mapNotNull { draft ->
+                    val e164 = PhoneFormat.tryE164(draft.e164) ?: return@mapNotNull null
+                    com.openline.phone.data.HouseholdNumber(e164, draft.label.ifBlank { null }, draft.isDefault)
+                }
+                if (parsed.isNotEmpty()) scope.launch { repo.saveNumbers(parsed) }
+            }) { Text("Save numbers") }
+        }
+    }
+}
+
+private data class HouseholdNumberDraft(val e164: String, val label: String, val isDefault: Boolean)
 
 @Composable
 private fun ToggleRow(label: String, checked: Boolean, onChange: (Boolean) -> Unit) {

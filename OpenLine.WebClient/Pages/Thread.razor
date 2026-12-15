@@ -38,6 +38,9 @@
     }
 </section>
 
+<div class="compose-from">
+    <LinePicker />
+</div>
 <form class="compose" @onsubmit="SendAsync" @onsubmit:preventDefault>
     <label class="sr-only" for="compose-body">Message</label>
     <textarea id="compose-body" rows="2" @bind="_body" placeholder="Message"></textarea>

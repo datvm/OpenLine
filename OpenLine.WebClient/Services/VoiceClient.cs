@@ -27,11 +27,12 @@ public sealed class VoiceClient : IAsyncDisposable
 
     public event Action? Changed;
 
-    public async Task InitAsync(string token, string identity)
+    public async Task InitAsync(string token, string identity, string? provider = null)
     {
         _self ??= DotNetObjectReference.Create(this);
         LastError = null;
-        await _js.InvokeVoidAsync("openLineVoice.init", token, identity, _self);
+        var next = string.IsNullOrWhiteSpace(provider) ? "twilio" : provider.Trim();
+        await _js.InvokeVoidAsync("openLineVoice.init", token, identity, next, _self);
         _initialized = true;
         Notify();
     }
@@ -97,7 +98,7 @@ public sealed class VoiceClient : IAsyncDisposable
         Notify();
     }
 
-    public async Task ConnectAsync(string e164)
+    public async Task<string?> ConnectAsync(string e164, string? fromE164 = null)
     {
         if (!_initialized)
             throw new InvalidOperationException("Voice is not initialized.");
@@ -107,7 +108,8 @@ public sealed class VoiceClient : IAsyncDisposable
         IsIncoming = false;
         LastError = null;
         Notify();
-        await _js.InvokeVoidAsync("openLineVoice.connect", e164);
+        var sid = await _js.InvokeAsync<string>("openLineVoice.connect", e164, fromE164 ?? "");
+        return string.IsNullOrWhiteSpace(sid) ? null : sid.Trim();
     }
 
     public async Task DestroyAsync()

@@ -5,6 +5,15 @@ namespace OpenLine.WebClient;
 
 public static class Display
 {
+    public static string Line(NumberDto? number)
+    {
+        if (number is null || string.IsNullOrWhiteSpace(number.E164))
+            return "Household line";
+        if (!string.IsNullOrWhiteSpace(number.Label))
+            return $"{number.Label} ({Phone(number.E164)})";
+        return Phone(number.E164);
+    }
+
     public static string Phone(string? e164)
     {
         if (string.IsNullOrWhiteSpace(e164))

@@ -590,7 +590,7 @@ describe("dial-complete and sibling client legs", () => {
     expect(await claimRingingCall(db, sid, "alice@example.com", "alice_phone", "2026-12-13T00:00:03.000Z")).toBe(true);
 
     for (const status of ["canceled", "no-answer", "completed"]) {
-      const response = await handleVoiceStatus(env, idleCtx(), {
+      const response = await handleVoiceStatus(new Request(`${ORIGIN}/twilio/voice/status`, { method: "POST" }), env, idleCtx(), {
         ParentCallSid: sid,
         CallSid: `CA_child_${status}`,
         CallStatus: status,
@@ -604,7 +604,7 @@ describe("dial-complete and sibling client legs", () => {
       expect(call?.ended_at).toBeNull();
     }
 
-    const bobAnswers = await handleVoiceStatus(env, idleCtx(), {
+    const bobAnswers = await handleVoiceStatus(new Request(`${ORIGIN}/twilio/voice/status`, { method: "POST" }), env, idleCtx(), {
       ParentCallSid: sid,
       CallSid: "CA_child_bob_answer",
       CallStatus: "in-progress",
@@ -613,7 +613,7 @@ describe("dial-complete and sibling client legs", () => {
     expect(bobAnswers.status).toBe(204);
     expect((await getCallByTwilioSid(db, sid))?.answered_by_identity).toBe("alice_phone");
 
-    const aliceEnds = await handleVoiceStatus(env, idleCtx(), {
+    const aliceEnds = await handleVoiceStatus(new Request(`${ORIGIN}/twilio/voice/status`, { method: "POST" }), env, idleCtx(), {
       ParentCallSid: sid,
       CallSid: "CA_child_alice",
       CallStatus: "completed",
@@ -726,13 +726,18 @@ describe("handleRecording buffers chunked Twilio media for R2", () => {
     call.status = "voicemail";
     expect(await insertCall(db, call)).toBe(true);
 
-    const response = await handleRecording(env, idleCtx(), {
-      RecordingStatus: "completed",
-      RecordingSid: recordingSid,
-      RecordingUrl: `https://api.twilio.com/2010-04-01/Accounts/ACtest/Recordings/${recordingSid}`,
-      CallSid: callSid,
-      RecordingDuration: "12",
-    });
+    const response = await handleRecording(
+      new Request(`${ORIGIN}/twilio/voice/recording`, { method: "POST" }),
+      env,
+      idleCtx(),
+      {
+        RecordingStatus: "completed",
+        RecordingSid: recordingSid,
+        RecordingUrl: `https://api.twilio.com/2010-04-01/Accounts/ACtest/Recordings/${recordingSid}`,
+        CallSid: callSid,
+        RecordingDuration: "12",
+      },
+    );
     expect(response.status).toBe(204);
 
     const r2Key = `voicemail/${callSid}/${recordingSid}.mp3`;

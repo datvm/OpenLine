@@ -13,9 +13,11 @@ import com.openline.phone.data.CallActionResult
 import com.openline.phone.data.ClientDevice
 import com.openline.phone.data.Conversation
 import com.openline.phone.data.HouseholdCall
+import com.openline.phone.data.HouseholdNumber
 import com.openline.phone.data.Me
 import com.openline.phone.data.MeUpdate
 import com.openline.phone.data.OpenLineApi
+import com.openline.phone.data.SaveNumbersRequest
 import com.openline.phone.data.PhoneFormat
 import com.openline.phone.data.SessionStore
 import com.openline.phone.data.SmsMessage
@@ -54,6 +56,8 @@ class OpenLineRepository(private val app: Context) {
     private val _messageList = MutableStateFlow<List<SmsMessage>>(emptyList())
     private val _voicemailList = MutableStateFlow<List<Voicemail>>(emptyList())
     private val _devices = MutableStateFlow<List<ClientDevice>>(emptyList())
+    private val _numbers = MutableStateFlow<List<HouseholdNumber>>(emptyList())
+    private val _selectedFrom = MutableStateFlow<String?>(session.lastFromE164)
     private val _incoming = MutableStateFlow<HouseholdCall?>(null)
     private val _claimedSid = MutableStateFlow<String?>(null)
     private val _banner = MutableStateFlow<String?>(null)
@@ -68,6 +72,8 @@ class OpenLineRepository(private val app: Context) {
     val messageList: StateFlow<List<SmsMessage>> = _messageList
     val voicemailList: StateFlow<List<Voicemail>> = _voicemailList
     val devices: StateFlow<List<ClientDevice>> = _devices
+    val numbers: StateFlow<List<HouseholdNumber>> = _numbers
+    val selectedFrom: StateFlow<String?> = _selectedFrom
     val incoming: StateFlow<HouseholdCall?> = _incoming
     val claimedSid: StateFlow<String?> = _claimedSid
     val voiceUi: StateFlow<VoiceUi> = voice.ui
@@ -96,6 +102,7 @@ class OpenLineRepository(private val app: Context) {
                     _unreachable.value = api.lastError == "API unreachable"
                 }
                 loadDevices()
+                loadNumbers()
             }
         }
     }
@@ -206,6 +213,7 @@ class OpenLineRepository(private val app: Context) {
                 ensureVoice()
                 syncOnce()
                 loadDevices()
+                loadNumbers()
                 _banner.value = voice.ui.value.error
             }
         } finally {
@@ -258,6 +266,10 @@ class OpenLineRepository(private val app: Context) {
 
     suspend fun answer(sid: String) = withContext(Dispatchers.IO) {
         if (sid.isBlank()) return@withContext
+        if (_me.value?.provider.equals("signalwire", ignoreCase = true)) {
+            _banner.value = "This phone cannot take SignalWire audio. Answer from the web client."
+            return@withContext
+        }
         _busy.value = true
         _banner.value = null
         try {
@@ -345,6 +357,10 @@ class OpenLineRepository(private val app: Context) {
     fun setSpeaker(on: Boolean) = voice.setSpeaker(on)
 
     suspend fun dial(e164: String) {
+        if (_me.value?.provider.equals("signalwire", ignoreCase = true)) {
+            _banner.value = "This phone cannot place SignalWire audio. Call from the web client."
+            return
+        }
         _busy.value = true
         _banner.value = null
         try {
@@ -353,14 +369,14 @@ class OpenLineRepository(private val app: Context) {
                 _banner.value = voice.ui.value.error ?: "This phone is not registered for calls."
                 return
             }
-            withContext(Dispatchers.Main) { voice.connect(e164) }
+            withContext(Dispatchers.Main) { voice.connect(e164, _selectedFrom.value) }
         } finally {
             _busy.value = false
         }
     }
 
     suspend fun sendSms(to: String, body: String): Boolean = withContext(Dispatchers.IO) {
-        val message = api.sendSms(to, body)
+        val message = api.sendSms(to, body, _selectedFrom.value)
         if (message == null) {
             _banner.value = api.lastError ?: "Could not send message."
             false
@@ -395,6 +411,38 @@ class OpenLineRepository(private val app: Context) {
     suspend fun loadDevices() = withContext(Dispatchers.IO) {
         val list = api.clients() ?: return@withContext
         _devices.value = list.sortedByDescending { it.lastSeen.orEmpty() }
+    }
+
+    fun setSelectedFrom(e164: String?) {
+        val next = e164?.trim()?.ifBlank { null }
+        session.lastFromE164 = next
+        _selectedFrom.value = next
+    }
+
+    suspend fun loadNumbers() = withContext(Dispatchers.IO) {
+        val payload = api.numbers() ?: return@withContext
+        val list = payload.numbers.orEmpty()
+        _numbers.value = list
+        val last = session.lastFromE164
+        _selectedFrom.value = when {
+            last != null && list.any { it.e164 == last } -> last
+            else -> payload.defaultE164 ?: _me.value?.defaultE164 ?: list.firstOrNull { it.isDefault }?.e164 ?: list.firstOrNull()?.e164
+        }
+        session.lastFromE164 = _selectedFrom.value
+    }
+
+    suspend fun saveNumbers(rows: List<HouseholdNumber>): Boolean = withContext(Dispatchers.IO) {
+        val saved = api.saveNumbers(SaveNumbersRequest(rows))
+        if (saved?.numbers == null) {
+            _banner.value = api.lastError ?: "Could not save household numbers."
+            false
+        } else {
+            _numbers.value = saved.numbers
+            _selectedFrom.value = saved.defaultE164 ?: saved.numbers.firstOrNull { it.isDefault }?.e164
+            session.lastFromE164 = _selectedFrom.value
+            _banner.value = "Numbers saved."
+            true
+        }
     }
 
     suspend fun revoke(id: String) = withContext(Dispatchers.IO) {

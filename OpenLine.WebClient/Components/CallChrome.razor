@@ -28,7 +28,10 @@ else if (!string.IsNullOrEmpty(State.ActionNotice))
         </div>
         <div class="banner-actions">
             <button type="button" class="btn primary" @onclick="AnswerAsync">Answer</button>
-            <button type="button" class="btn" @onclick="AssistantAsync">Assistant</button>
+            @if (State.AssistantAvailable)
+            {
+                <button type="button" class="btn" @onclick="AssistantAsync">Assistant</button>
+            }
             <button type="button" class="btn danger" @onclick="EndCallAsync">End call</button>
             <button type="button" class="btn" @onclick="VoicemailAsync">Voicemail</button>
         </div>

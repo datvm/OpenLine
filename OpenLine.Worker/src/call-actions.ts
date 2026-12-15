@@ -1,4 +1,3 @@
-import { conversationRelayTwimlXml } from "./conversation-relay";
 import {
   claimBotCall,
   claimRingingCall,
@@ -11,6 +10,7 @@ import {
   type CallRow,
   type ClientRow,
 } from "./db";
+import { isFabricAddress, providerForId, providerIdOf } from "./telephony";
 import {
   hangupTwilioCall,
   originOf,
@@ -77,6 +77,18 @@ function claimedRow(
   return { ...call, ...patch };
 }
 
+/** SignalWire Answer must not claim (and then hang up) a device with no Fabric address. */
+function signalWireDeviceUnregistered(env: Env, call: CallRow, actor: ClientRow): CallActionBody | null {
+  const provider = call.provider ?? providerIdOf(env);
+  if (provider !== "signalwire") {
+    return null;
+  }
+  if (isFabricAddress(actor.fabric_address)) {
+    return null;
+  }
+  return { status: 409, body: { error: "This device isn't registered for SignalWire yet" } };
+}
+
 /** First writer wins: ringing → in-progress, then Twilio Dials only this Client. */
 export async function answerCall(
   env: Env,
@@ -103,6 +115,11 @@ export async function answerCall(
 
   if (call.status !== "ringing") {
     return conflict(call, "Call is no longer ringing.");
+  }
+
+  const unregistered = signalWireDeviceUnregistered(env, call, actor);
+  if (unregistered) {
+    return unregistered;
   }
 
   const now = nowIso();
@@ -240,6 +257,11 @@ async function takeOverBotCall(
   call: CallRow,
   actor: ClientRow,
 ): Promise<CallActionBody> {
+  const unregistered = signalWireDeviceUnregistered(env, call, actor);
+  if (unregistered) {
+    return unregistered;
+  }
+
   const now = nowIso();
   const claimed = await transitionCall(env.DB, call.twilio_call_sid, ["bot"], "in-progress", {
     updatedAt: now,
@@ -280,6 +302,14 @@ export async function handCallToBot(
     return conflict(call, "Call is no longer ringing.");
   }
 
+  const user = await getUser(env.DB, actor.user_email);
+  const script = resolveAgentScript(user?.name ?? null, user?.agent_prompt ?? null);
+  const tel = providerForId(env, call.provider ?? providerIdOf(env));
+  const botTwiml = tel.botTwiml(originOf(request, env, tel.webhookPrefix), call.twilio_call_sid, script.greeting);
+  if (!botTwiml) {
+    return { status: 501, body: { error: "The assistant is not available on this telephony provider." } };
+  }
+
   const now = nowIso();
   const claimed = await claimBotCall(env.DB, call.twilio_call_sid, actor.user_email, actor.identity, now);
   if (!claimed) {
@@ -287,13 +317,7 @@ export async function handCallToBot(
     return conflict(current, "Call was already handled.");
   }
 
-  const user = await getUser(env.DB, actor.user_email);
-  const script = resolveAgentScript(user?.name ?? null, user?.agent_prompt ?? null);
-  const redirected = await replaceCallTwiml(
-    env,
-    call.twilio_call_sid,
-    conversationRelayTwimlXml(originOf(request, env), call.twilio_call_sid, script.greeting),
-  );
+  const redirected = await replaceCallTwiml(env, call.twilio_call_sid, botTwiml);
   if (!redirected) {
     const endedAt = nowIso();
     await transitionCall(env.DB, call.twilio_call_sid, ["bot"], "completed", {

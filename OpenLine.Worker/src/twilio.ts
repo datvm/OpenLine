@@ -1,4 +1,3 @@
-import twilio from "twilio";
 import { completeBotCall } from "./bot-call";
 import {
   claimRingingCall,
@@ -10,6 +9,7 @@ import {
   insertCall,
   insertMessage,
   insertVoicemail,
+  isE164,
   markCallVoicemail,
   normalizeDeliveryStatus,
   nowIso,
@@ -17,12 +17,28 @@ import {
   updateMessageDelivery,
   upsertConversation,
   type CallRow,
-  type MessageDeliveryStatus,
 } from "./db";
+import { defaultOrListedFrom, noteInboundTo, resolveDefaultFrom } from "./numbers";
 import { notifyAll } from "./push";
+import {
+  ANSWER_DIAL_TIMEOUT_SEC,
+  conferenceRoomName,
+  dialClientTwimlXml as dialClientTwimlForPrefix,
+  dialConferenceTwimlXml,
+  fromEnv,
+  isConferenceRoomName,
+  isFabricAddress,
+  prefixToProviderId,
+  providerForId,
+  providerForPrefix,
+  type ProviderId,
+  type SmsSendResult,
+  type WebhookPrefix,
+} from "./telephony";
+import { emptyTwiml, hangupTwiml, twiml, xmlEscape } from "./xml";
 
-/** Dial timeout after Answer claims the parent for one Client identity. */
-export const ANSWER_DIAL_TIMEOUT_SEC = 20;
+export { ANSWER_DIAL_TIMEOUT_SEC, type SmsSendResult };
+export { xmlEscape };
 
 export function parseFormParams(body: string): Record<string, string> {
   const params: Record<string, string> = {};
@@ -38,55 +54,19 @@ export function verifyTwilioSignature(
   env: Env,
   params: Record<string, string>,
 ): boolean {
-  const signature = request.headers.get("X-Twilio-Signature") ?? "";
-  const authToken = env.TWILIO_AUTH_TOKEN;
-  if (!signature || !authToken) {
-    return false;
-  }
-  try {
-    return twilio.validateRequest(authToken, signature, request.url, params);
-  } catch (error) {
-    console.error(
-      JSON.stringify({
-        message: "twilio signature validation threw",
-        error: error instanceof Error ? error.message : String(error),
-      }),
-    );
-    return false;
-  }
+  return providerForPrefix(env, "/twilio").verifyWebhook(request, params);
 }
 
-export function xmlEscape(value: string): string {
-  return value
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&apos;");
-}
-
-function twiml(body: string): Response {
-  return new Response(`<?xml version="1.0" encoding="UTF-8"?><Response>${body}</Response>`, {
-    status: 200,
-    headers: { "Content-Type": "text/xml; charset=utf-8" },
-  });
-}
-
-function emptyTwiml(): Response {
-  return twiml("");
-}
-
-function hangupTwiml(): Response {
-  return twiml("<Hangup/>");
-}
-
-export function originOf(request: Request, env?: Env): string {
-  const extra = env as (Env & { TWILIO_PUBLIC_ORIGIN?: string }) | undefined;
-  const configured = extra?.TWILIO_PUBLIC_ORIGIN?.trim().replace(/\/$/, "");
-  if (configured) {
-    return configured;
+export function originOf(request: Request, env?: Env, prefix?: WebhookPrefix): string {
+  if (env) {
+    const tel = prefix ? providerForPrefix(env, prefix) : fromEnv(env);
+    return tel.publicOrigin(request);
   }
   return new URL(request.url).origin;
+}
+
+export function webhookPrefixOf(request: Request): WebhookPrefix {
+  return new URL(request.url).pathname.startsWith("/signalwire/") ? "/signalwire" : "/twilio";
 }
 
 export function clientIdentityFromTwilio(value: string | undefined): string | null {
@@ -139,17 +119,18 @@ function parseDuration(raw: string | undefined): number | null {
 
 export const VOICEMAIL_PROMPT = "Please leave a message after the tone.";
 
-export function voicemailTwimlInner(origin: string, prompt: string): string {
-  const recordingUrl = `${origin}/twilio/voice/recording`;
+export function voicemailTwimlInner(origin: string, prompt: string, prefix: WebhookPrefix = "/twilio"): string {
+  const recordingUrl = `${origin}${prefix}/voice/recording`;
   return `<Say>${xmlEscape(prompt)}</Say><Record playBeep="true" maxLength="180" timeout="5" recordingStatusCallback="${xmlEscape(recordingUrl)}" recordingStatusCallbackMethod="POST"/>`;
 }
 
-export function voicemailTwimlXml(origin: string, prompt: string): string {
-  return `<?xml version="1.0" encoding="UTF-8"?><Response>${voicemailTwimlInner(origin, prompt)}</Response>`;
+export function voicemailTwimlXml(origin: string, prompt: string, prefix: WebhookPrefix = "/twilio"): string {
+  return `<?xml version="1.0" encoding="UTF-8"?><Response>${voicemailTwimlInner(origin, prompt, prefix)}</Response>`;
 }
 
 function voicemailRecordTwiml(request: Request, env: Env, prompt: string): Response {
-  return twiml(voicemailTwimlInner(originOf(request, env), prompt));
+  const prefix = webhookPrefixOf(request);
+  return twiml(voicemailTwimlInner(originOf(request, env, prefix), prompt, prefix));
 }
 
 function clampRingTimeoutSec(value: number): number {
@@ -189,7 +170,13 @@ async function waitRingTimeoutSec(timeoutSec: number, env: Env, callSid: string)
 }
 
 /** After park timeout: first-writer ringing → no-answer, then Say+Record on the parent Call. */
-async function voicemailIfStillRinging(env: Env, origin: string, callSid: string, timeoutSec: number): Promise<void> {
+async function voicemailIfStillRinging(
+  env: Env,
+  origin: string,
+  callSid: string,
+  timeoutSec: number,
+  prefix: WebhookPrefix,
+): Promise<void> {
   const stillWaiting = await waitRingTimeoutSec(timeoutSec, env, callSid);
   if (!stillWaiting) {
     return;
@@ -202,7 +189,7 @@ async function voicemailIfStillRinging(env: Env, origin: string, callSid: string
   if (!claimed) {
     return;
   }
-  await redirectCallToVoicemail(env, callSid, origin, VOICEMAIL_PROMPT);
+  await redirectCallToVoicemail(env, callSid, origin, VOICEMAIL_PROMPT, prefix);
 }
 
 export function dialClientTwimlXml(
@@ -210,55 +197,23 @@ export function dialClientTwimlXml(
   identity: string,
   parentCallSid: string,
   timeoutSec = ANSWER_DIAL_TIMEOUT_SEC,
+  prefix: WebhookPrefix = "/twilio",
 ): string {
-  const timeout = Math.max(1, Math.min(60, Math.round(timeoutSec)));
-  const statusUrl = `${origin}/twilio/voice/status`;
-  const actionUrl = `${origin}/twilio/voice/dial-complete`;
-  return `<?xml version="1.0" encoding="UTF-8"?><Response><Dial answerOnBridge="true" timeout="${timeout}" action="${xmlEscape(actionUrl)}" method="POST"><Client statusCallback="${xmlEscape(statusUrl)}" statusCallbackEvent="answered completed"><Identity>${xmlEscape(identity)}</Identity><Parameter name="parentCallSid" value="${xmlEscape(parentCallSid)}"/></Client></Dial></Response>`;
+  return dialClientTwimlForPrefix(origin, identity, parentCallSid, prefix, timeoutSec);
 }
 
-async function updateTwilioCall(env: Env, callSid: string, fields: Record<string, string>): Promise<boolean> {
-  const accountSid = env.TWILIO_ACCOUNT_SID;
-  const authToken = env.TWILIO_AUTH_TOKEN;
-  if (!accountSid || !authToken) {
-    console.error(JSON.stringify({ message: "twilio call update missing credentials", callSid }));
-    return false;
-  }
+async function telForCallSid(env: Env, callSid: string): Promise<ReturnType<typeof providerForId>> {
+  const call = await getCallByTwilioSid(env.DB, callSid);
+  return providerForId(env, call?.provider);
+}
 
-  const response = await fetch(
-    `https://api.twilio.com/2010-04-01/Accounts/${accountSid}/Calls/${encodeURIComponent(callSid)}.json`,
-    {
-      method: "POST",
-      headers: {
-        Authorization: `Basic ${btoa(`${accountSid}:${authToken}`)}`,
-        "Content-Type": "application/x-www-form-urlencoded",
-      },
-      body: new URLSearchParams(fields),
-    },
-  );
-
-  if (!response.ok) {
-    const text = await response.text();
-    console.error(
-      JSON.stringify({
-        message: "twilio call update failed",
-        status: response.status,
-        callSid,
-        body: text.slice(0, 500),
-      }),
-    );
-    return false;
-  }
-
-  return true;
+function providerIdForInsert(request: Request): ProviderId {
+  return prefixToProviderId(webhookPrefixOf(request));
 }
 
 /** Hang up the parent PSTN call. Prefer completed; ringing-only legs may need canceled. */
 export async function hangupTwilioCall(env: Env, callSid: string): Promise<boolean> {
-  if (await updateTwilioCall(env, callSid, { Status: "completed" })) {
-    return true;
-  }
-  return updateTwilioCall(env, callSid, { Status: "canceled" });
+  return (await telForCallSid(env, callSid)).hangupCall(callSid);
 }
 
 export async function redirectCallToVoicemail(
@@ -266,12 +221,14 @@ export async function redirectCallToVoicemail(
   callSid: string,
   origin: string,
   prompt: string,
+  prefix?: WebhookPrefix,
 ): Promise<boolean> {
-  return updateTwilioCall(env, callSid, { Twiml: voicemailTwimlXml(origin, prompt) });
+  const tel = prefix ? providerForPrefix(env, prefix) : await telForCallSid(env, callSid);
+  return tel.updateCall(callSid, { Twiml: voicemailTwimlXml(origin, prompt, prefix ?? tel.webhookPrefix) });
 }
 
 export async function replaceCallTwiml(env: Env, callSid: string, twimlXml: string): Promise<boolean> {
-  return updateTwilioCall(env, callSid, { Twiml: twimlXml });
+  return (await telForCallSid(env, callSid)).updateCall(callSid, { Twiml: twimlXml });
 }
 
 export async function redirectCallToDialClient(
@@ -280,9 +237,55 @@ export async function redirectCallToDialClient(
   origin: string,
   identity: string,
 ): Promise<boolean> {
-  return updateTwilioCall(env, callSid, {
-    Twiml: dialClientTwimlXml(origin, identity, callSid),
+  const call = await getCallByTwilioSid(env.DB, callSid);
+  const tel = providerForId(env, call?.provider);
+  if (tel.id === "signalwire") {
+    const from =
+      call?.to_e164 && isE164(call.to_e164) ? call.to_e164 : await resolveDefaultFrom(env);
+    if (!from || !isE164(from)) {
+      return false;
+    }
+    const room = conferenceRoomName(callSid);
+    const holdMusicUrl = await getHoldMusicUrl(env.DB);
+    const client = await getClientByIdentity(env.DB, identity);
+    const fabricTo = client?.fabric_address?.trim() ?? "";
+    if (!isFabricAddress(fabricTo)) {
+      return false;
+    }
+    const joinUrl = `${origin}${tel.webhookPrefix}/voice/join-device?room=${encodeURIComponent(room)}`;
+    const created = await tel.createCall({
+      To: fabricTo,
+      From: from,
+      Url: joinUrl,
+      Method: "POST",
+      StatusCallback: `${origin}${tel.webhookPrefix}/voice/status?parent=${encodeURIComponent(callSid)}`,
+      StatusCallbackEvent: "initiated ringing answered completed",
+      Timeout: String(ANSWER_DIAL_TIMEOUT_SEC),
+    });
+    if (!created.ok) {
+      return false;
+    }
+    return tel.updateCall(callSid, {
+      Twiml: dialConferenceTwimlXml(origin, room, tel.webhookPrefix, holdMusicUrl, ANSWER_DIAL_TIMEOUT_SEC, false),
+    });
+  }
+  return tel.updateCall(callSid, {
+    Twiml: tel.dialDeviceTwiml(origin, identity, callSid),
   });
+}
+
+export async function handleJoinDevice(request: Request, env: Env): Promise<Response> {
+  const room = new URL(request.url).searchParams.get("room") ?? "";
+  if (!isConferenceRoomName(room)) {
+    return hangupTwiml();
+  }
+  const prefix = webhookPrefixOf(request);
+  const origin = originOf(request, env, prefix);
+  const holdMusicUrl = await getHoldMusicUrl(env.DB);
+  return new Response(
+    dialConferenceTwimlXml(origin, room, prefix, holdMusicUrl, ANSWER_DIAL_TIMEOUT_SEC, true),
+    { status: 200, headers: { "Content-Type": "text/xml; charset=utf-8" } },
+  );
 }
 
 /** True if this caller may return Say+Record: we just claimed missed, or VM was already claimed. */
@@ -305,8 +308,9 @@ async function mayRecordVoicemail(env: Env, twilioCallSid: string, now: string):
 async function lookupParentCall(
   env: Env,
   params: Record<string, string>,
+  taggedParentSid?: string | null,
 ): Promise<{ call: CallRow; source: "self" | "child" } | null> {
-  const parentSid = params.ParentCallSid;
+  const parentSid = params.ParentCallSid || taggedParentSid || "";
   if (parentSid) {
     const parent = await getCallByTwilioSid(env.DB, parentSid);
     if (parent) {
@@ -331,11 +335,12 @@ export async function handleIncomingVoice(
 ): Promise<Response> {
   const callSid = params.CallSid;
   const from = params.From ?? "";
-  const to = params.To ?? env.TWILIO_PHONE_NUMBER ?? "";
+  const to = await noteInboundTo(env, params.To);
   if (!callSid) {
     return twiml("<Say>Unable to process this call.</Say><Hangup/>");
   }
 
+  const prefix = webhookPrefixOf(request);
   const now = nowIso();
   const inserted = await insertCall(env.DB, {
     id: crypto.randomUUID(),
@@ -350,9 +355,10 @@ export async function handleIncomingVoice(
     ended_at: null,
     duration_sec: null,
     updated_at: now,
+    provider: providerIdForInsert(request),
   });
 
-  const origin = originOf(request, env);
+  const origin = originOf(request, env, prefix);
   const [timeout, holdMusicUrl] = await Promise.all([getRingTimeoutSec(env.DB), getHoldMusicUrl(env.DB)]);
 
   if (inserted) {
@@ -365,7 +371,7 @@ export async function handleIncomingVoice(
       }),
     );
     ctx.waitUntil(
-      voicemailIfStillRinging(env, origin, callSid, timeout).catch((error: unknown) => {
+      voicemailIfStillRinging(env, origin, callSid, timeout, prefix).catch((error: unknown) => {
         console.error(
           JSON.stringify({
             message: "park timeout voicemail failed",
@@ -467,12 +473,44 @@ export async function handleDialComplete(
   return voicemailRecordTwiml(request, env, VOICEMAIL_PROMPT);
 }
 
+async function releaseUnansweredConference(
+  request: Request,
+  env: Env,
+  call: CallRow,
+): Promise<void> {
+  if (call.status === "voicemail" || call.status === "no-answer") {
+    await hangupTwilioCall(env, call.twilio_call_sid);
+    return;
+  }
+  if (call.status !== "in-progress" && call.status !== "ringing") {
+    return;
+  }
+  const now = nowIso();
+  const claimed = await transitionCall(env.DB, call.twilio_call_sid, ["in-progress", "ringing"], "no-answer", {
+    updatedAt: now,
+    endedAt: now,
+  });
+  if (!claimed) {
+    const current = await getCallByTwilioSid(env.DB, call.twilio_call_sid);
+    if (current?.status === "voicemail" || current?.status === "no-answer") {
+      await hangupTwilioCall(env, call.twilio_call_sid);
+    }
+    return;
+  }
+  const prefix = webhookPrefixOf(request);
+  await redirectCallToVoicemail(env, call.twilio_call_sid, originOf(request, env, prefix), VOICEMAIL_PROMPT, prefix);
+}
+
 export async function handleVoiceStatus(
+  request: Request,
   env: Env,
   ctx: ExecutionContext,
   params: Record<string, string>,
 ): Promise<Response> {
-  const target = await lookupParentCall(env, params);
+  const prefix = webhookPrefixOf(request);
+  const taggedParent =
+    prefix === "/signalwire" ? new URL(request.url).searchParams.get("parent") : null;
+  const target = await lookupParentCall(env, params, taggedParent);
   if (!target) {
     return new Response(null, { status: 204 });
   }
@@ -533,6 +571,14 @@ export async function handleVoiceStatus(
       });
     }
 
+    if (
+      taggedParent &&
+      taggedParent === call.twilio_call_sid &&
+      (mapped === "no-answer" || mapped === "canceled")
+    ) {
+      await releaseUnansweredConference(request, env, call);
+    }
+
     return new Response(null, { status: 204 });
   }
 
@@ -575,6 +621,7 @@ export async function handleVoiceStatus(
 }
 
 export async function handleRecording(
+  request: Request,
   env: Env,
   ctx: ExecutionContext,
   params: Record<string, string>,
@@ -600,22 +647,16 @@ export async function handleRecording(
     return new Response(null, { status: 204 });
   }
 
-  const accountSid = env.TWILIO_ACCOUNT_SID;
-  const authToken = env.TWILIO_AUTH_TOKEN;
-  if (!accountSid || !authToken) {
-    return new Response("Twilio is not configured", { status: 503 });
-  }
-
-  const mediaUrl = recordingUrl.endsWith(".mp3") ? recordingUrl : `${recordingUrl}.mp3`;
-  const basic = btoa(`${accountSid}:${authToken}`);
-  const media = await fetch(mediaUrl, {
-    headers: { Authorization: `Basic ${basic}` },
-  });
-  if (!media.ok) {
+  const prefix = webhookPrefixOf(request);
+  const tel = providerForId(env, call.provider || prefixToProviderId(prefix));
+  const media = await tel.fetchRecording(recordingUrl);
+  if (!media) {
+    if (!tel.basicAuth()) {
+      return new Response("Telephony is not configured", { status: 503 });
+    }
     console.error(
       JSON.stringify({
-        message: "twilio recording fetch failed",
-        status: media.status,
+        message: "recording fetch failed",
         callSid,
         recordingSid,
       }),
@@ -695,18 +736,23 @@ export async function handleOutboundVoice(
   env: Env,
   params: Record<string, string>,
 ): Promise<Response> {
-  const to = (params.To ?? "").trim();
+  const prefix = webhookPrefixOf(request);
+  const query = prefix === "/signalwire" ? new URL(request.url).searchParams : null;
+  const dest = (query?.get("Dest") ?? "").trim();
+  const to = isE164(dest) ? dest : (params.To ?? "").trim();
   const callSid = params.CallSid;
   if (!to || !callSid) {
     return twiml("<Say>Missing destination.</Say><Hangup/>");
   }
 
-  const callerId = env.TWILIO_PHONE_NUMBER;
+  const requestedFrom = (params.From ?? "").trim().startsWith("+") ? params.From : params.CallerId;
+  const callerId = await defaultOrListedFrom(env, requestedFrom);
   if (!callerId) {
     return twiml("<Say>The phone number is not configured.</Say><Hangup/>");
   }
 
-  const fromIdentity = clientIdentityFromTwilio(params.From);
+  const taggedIdentity = query?.get("Identity") ?? "";
+  const fromIdentity = clientIdentityFromTwilio(taggedIdentity) ?? clientIdentityFromTwilio(params.From);
   let answeredByEmail: string | null = null;
   let answeredByIdentity: string | null = fromIdentity;
   if (fromIdentity) {
@@ -731,10 +777,12 @@ export async function handleOutboundVoice(
     ended_at: null,
     duration_sec: null,
     updated_at: now,
+    provider: providerIdForInsert(request),
   });
 
-  const statusUrl = `${originOf(request, env)}/twilio/voice/status`;
-  const actionUrl = `${originOf(request, env)}/twilio/voice/dial-complete`;
+  const origin = originOf(request, env, prefix);
+  const statusUrl = `${origin}${prefix}/voice/status`;
+  const actionUrl = `${origin}${prefix}/voice/dial-complete`;
   return twiml(
     `<Dial callerId="${xmlEscape(callerId)}" answerOnBridge="true" timeout="60" action="${xmlEscape(actionUrl)}" method="POST"><Number statusCallback="${xmlEscape(statusUrl)}" statusCallbackEvent="answered completed">${xmlEscape(to)}</Number></Dial>`,
   );
@@ -746,7 +794,7 @@ export async function handleIncomingSms(
   params: Record<string, string>,
 ): Promise<Response> {
   const from = params.From ?? "";
-  const to = params.To ?? env.TWILIO_PHONE_NUMBER ?? "";
+  const to = await noteInboundTo(env, params.To);
   const body = params.Body ?? "";
   const sid = params.MessageSid ?? params.SmsSid ?? null;
   const createdAt = nowIso();
@@ -781,10 +829,6 @@ export async function handleIncomingSms(
   return emptyTwiml();
 }
 
-export type SmsSendResult =
-  | { ok: true; sid: string; status: MessageDeliveryStatus }
-  | { ok: false; error: string; code: string | null };
-
 function clipError(value: string | null | undefined): string | null {
   const trimmed = (value ?? "").replace(/\s+/g, " ").trim();
   if (!trimmed) {
@@ -807,54 +851,10 @@ export async function sendSms(
   env: Env,
   to: string,
   body: string,
+  from: string,
   statusCallbackUrl: string,
 ): Promise<SmsSendResult> {
-  const accountSid = env.TWILIO_ACCOUNT_SID;
-  const authToken = env.TWILIO_AUTH_TOKEN;
-  const from = env.TWILIO_PHONE_NUMBER;
-  if (!accountSid || !authToken || !from) {
-    return { ok: false, error: "Twilio SMS is not configured", code: null };
-  }
-
-  const form = new URLSearchParams({ To: to, From: from, Body: body });
-  if (statusCallbackUrl) {
-    form.set("StatusCallback", statusCallbackUrl);
-  }
-
-  let response: Response;
-  try {
-    response = await fetch(`https://api.twilio.com/2010-04-01/Accounts/${accountSid}/Messages.json`, {
-      method: "POST",
-      headers: {
-        Authorization: `Basic ${btoa(`${accountSid}:${authToken}`)}`,
-        "Content-Type": "application/x-www-form-urlencoded",
-      },
-      body: form,
-    });
-  } catch {
-    return { ok: false, error: "Could not reach Twilio", code: null };
-  }
-
-  let payload: { sid?: string; status?: string; message?: string; error_message?: string; error_code?: unknown } = {};
-  try {
-    payload = (await response.json()) as typeof payload;
-  } catch {
-    payload = {};
-  }
-
-  if (!response.ok || !payload.sid) {
-    return {
-      ok: false,
-      error: clipError(payload.error_message || payload.message) ?? `Twilio SMS failed (${response.status})`,
-      code: asErrorCode(payload.error_code),
-    };
-  }
-
-  return {
-    ok: true,
-    sid: payload.sid,
-    status: normalizeDeliveryStatus(payload.status) ?? "queued",
-  };
+  return fromEnv(env).sendSms(to, body, from, statusCallbackUrl);
 }
 
 /** Twilio Message status callback. Updates the outbound row; does not store a second message. */

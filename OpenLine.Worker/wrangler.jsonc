@@ -22,6 +22,7 @@
 		"run_worker_first": [
 			"/api/*",
 			"/twilio/*",
+			"/signalwire/*",
 			"/login/*"
 		]
 	},
@@ -40,11 +41,12 @@
 			"bucket_name": "openline-voicemail"
 		}
 	],
-	// Routes send /api, /twilio, and /login to this Worker. They do not bypass
-	// Cloudflare Access. /login/app must stay on the OpenLine login app so Android
-	// passkey works. /twilio* on openline.lukevo.com stays on the login page until
-	// the destination in access/twilio-webhook-bypass.jsonc is saved on the bypass
-	// app. POLICY_AUD is the login app "OpenLine", not that bypass app.
+	// Routes send /api, /twilio, /signalwire, and /login to this Worker. They do not
+	// bypass Cloudflare Access. /login/app must stay on the OpenLine login app so
+	// Android passkey works. /twilio* and /signalwire* on the custom domain stay on
+	// the login page until those destinations are saved on the Bypass apps
+	// (access/twilio-webhook-bypass.jsonc, access/signalwire-webhook-bypass.jsonc).
+	// POLICY_AUD is the login app "OpenLine", not those bypass apps.
 	"routes": [
 		{
 			"pattern": "openline.lukevo.com/api/*",
@@ -55,6 +57,10 @@
 			"zone_name": "lukevo.com"
 		},
 		{
+			"pattern": "openline.lukevo.com/signalwire/*",
+			"zone_name": "lukevo.com"
+		},
+		{
 			"pattern": "openline.lukevo.com/login/*",
 			"zone_name": "lukevo.com"
 		}
@@ -62,8 +68,10 @@
 	"vars": {
 		"POLICY_AUD": "02ffe05e1ad0911c688f78b2171cd6ab57696871837703a7a80bf9144b6291fd",
 		"TEAM_DOMAIN": "https://lukevo.cloudflareaccess.com",
+		"TELEPHONY_PROVIDER": "twilio",
 		// Twilio action/status URLs must hit a host Access does not challenge.
-		"TWILIO_PUBLIC_ORIGIN": "https://openline.lukevo.workers.dev"
+		"TWILIO_PUBLIC_ORIGIN": "https://openline.lukevo.workers.dev",
+		"SIGNALWIRE_PUBLIC_ORIGIN": "https://openline.lukevo.workers.dev"
 	},
 	// Simulated Access identity for `wrangler dev`. Remove to test unauthenticated /api/*.
 	"access": {

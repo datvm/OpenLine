@@ -6,7 +6,7 @@ Cloudflare Worker backend for OpenLine. D1 is the call/message authority. Voicem
 
 - Node.js 20+
 - A Cloudflare account on the **Workers Free** plan (D1 + R2 only; no Durable Objects, KV, or Containers)
-- Twilio account with a phone number and a TwiML App
+- A Twilio account (number + TwiML App) **or** a SignalWire Space (number + Compatibility Application). Default `TELEPHONY_PROVIDER` is `twilio`. Do not mix both in one household.
 - `npx wrangler login`
 
 ```bash
@@ -50,6 +50,13 @@ npx wrangler secret put TWILIO_API_SECRET
 npx wrangler secret put TWILIO_TWIML_APP_SID
 npx wrangler secret put TWILIO_PHONE_NUMBER
 npx wrangler secret put TWILIO_PUSH_CREDENTIAL_SID
+# SignalWire only when TELEPHONY_PROVIDER=signalwire (Twilio secrets stay in place):
+npx wrangler secret put SIGNALWIRE_SPACE
+npx wrangler secret put SIGNALWIRE_PROJECT_ID
+npx wrangler secret put SIGNALWIRE_API_TOKEN
+npx wrangler secret put SIGNALWIRE_SIGNING_KEY
+npx wrangler secret put SIGNALWIRE_PHONE_NUMBER
+npx wrangler secret put SIGNALWIRE_APPLICATION_SID
 npx wrangler secret put VAPID_PUBLIC_KEY
 npx wrangler secret put VAPID_PRIVATE_KEY
 npx wrangler secret put VAPID_SUBJECT
@@ -66,8 +73,16 @@ npx wrangler secret put ACCESS_CLIENT_SECRET
 | `TWILIO_AUTH_TOKEN` | Account auth token (webhook signatures + REST) |
 | `TWILIO_API_KEY` / `TWILIO_API_SECRET` | API Key SID + secret used to sign Voice Access Tokens |
 | `TWILIO_TWIML_APP_SID` | TwiML App SID (`APxxxxxxxx`) whose Voice URL is `/twilio/voice/outbound` |
-| `TWILIO_PHONE_NUMBER` | E.164, e.g. `+15551234567` |
+| `TWILIO_PHONE_NUMBER` | E.164 bootstrap default while `TELEPHONY_PROVIDER=twilio` if the `numbers` table is empty |
 | `TWILIO_PUSH_CREDENTIAL_SID` | Twilio Push Credential SID (`CRxxxxxxxx`) for Android FCM CallInvites. Optional for the browser. See `OpenLine.Android/README.md`. |
+| `SIGNALWIRE_SPACE` | Space subdomain, e.g. `example` → `example.signalwire.com` |
+| `SIGNALWIRE_PROJECT_ID` | Compatibility AccountSid / Project ID |
+| `SIGNALWIRE_API_TOKEN` | REST Basic password. Never send this to a client. |
+| `SIGNALWIRE_SIGNING_KEY` | Webhook HMAC (`X-SignalWire-Signature`). Dashboard **signing key**; do not assume it equals the API token |
+| `SIGNALWIRE_PHONE_NUMBER` | E.164 bootstrap default while `TELEPHONY_PROVIDER=signalwire` if `numbers` is empty |
+| `SIGNALWIRE_APPLICATION_SID` | Compatibility Application whose Voice URL is `/signalwire/voice/outbound` (if you use that pattern) |
+
+`TELEPHONY_PROVIDER` is a wrangler **var** (`twilio` default, or `signalwire`), not a secret. `TWILIO_PUBLIC_ORIGIN` and `SIGNALWIRE_PUBLIC_ORIGIN` are vars used to build action/status URLs (workers.dev until Access bypass is proven). Env `*_PHONE_NUMBER` is bootstrap + fallback, not the live list — operators add lines in Settings (`GET`/`PUT /api/numbers`).
 | `VAPID_PUBLIC_KEY` | URL-safe base64 uncompressed P-256 public key (65 bytes) |
 | `VAPID_PRIVATE_KEY` | URL-safe base64 32-byte private scalar (`d`) |
 | `VAPID_SUBJECT` | `mailto:you@example.com` |
@@ -94,18 +109,19 @@ npm test
 
 ## 4. Cloudflare Access
 
-`/api/*` and the Pages UI require Access. `/twilio/*` must stay public so Twilio can POST webhooks (signatures are verified with `X-Twilio-Signature`). Worker routes in `wrangler.jsonc` do not bypass Access.
+`/api/*` and the Pages UI require Access. `/twilio/*` and `/signalwire/*` must stay public so the carrier can POST webhooks (signatures are verified with `X-Twilio-Signature` or `X-SignalWire-Signature`). Worker routes in `wrangler.jsonc` do not bypass Access. Do not put Bypass on the login app. Do not turn on account-level Worker Access.
 
-Create two Access applications on your team (`https://<your-team>.cloudflareaccess.com`):
+Create Access applications on your team (`https://<your-team>.cloudflareaccess.com`):
 
 | Application | What it covers | Policy |
 | --- | --- | --- |
 | **OpenLine** (login) | `your-domain.example`, `your-worker.workers.dev`, and the Pages hostnames | Allow household members. Identity providers: One-time PIN and Passkeys (or your choice). |
 | **OpenLine Twilio webhooks** (bypass) | `your-worker.workers.dev/twilio*` (add the custom hostname later) | Bypass, Everyone |
+| **OpenLine SignalWire webhooks** (bypass, or extra destinations on the Twilio bypass app) | `your-worker.workers.dev/signalwire*` and later `your-domain.example/signalwire*` | Bypass, Everyone |
 
 Set `vars.POLICY_AUD` in `wrangler.jsonc` to the **OpenLine** (login) application's audience. Do not copy the bypass application's audience into `POLICY_AUD`. Set `TEAM_DOMAIN` to `https://<your-team>.cloudflareaccess.com`.
 
-The Worker prefers a Worker-issued Android app token (`Authorization: Bearer oln_…`) when present, then `ctx.access.getIdentity()` for the signed-in email, then `Cf-Access-Jwt-Assertion` or the `CF_Authorization` cookie, verified with `POLICY_AUD` and `TEAM_DOMAIN`. Users upsert on first seen. `/twilio/*` never calls that check. `wrangler.jsonc` includes `access.dev` so `wrangler dev` simulates `dev@localhost`. Remove that block to test unauthenticated 401s.
+The Worker prefers a Worker-issued Android app token (`Authorization: Bearer oln_…`) when present, then `ctx.access.getIdentity()` for the signed-in email, then `Cf-Access-Jwt-Assertion` or the `CF_Authorization` cookie, verified with `POLICY_AUD` and `TEAM_DOMAIN`. Users upsert on first seen. `/twilio/*` and `/signalwire/*` never call that check. `wrangler.jsonc` includes `access.dev` so `wrangler dev` simulates `dev@localhost`. Remove that block to test unauthenticated 401s.
 
 ### Android passkey login
 
@@ -125,11 +141,11 @@ Pick **one** way for later `/api` calls to get past Access. Prefer A if you alre
 
 Add a Bypass application for `your-domain.example/api*` and `your-worker.workers.dev/api*` (Everyone), the same idea as `/twilio*`. Shape: [`access/api-bypass.jsonc`](access/api-bypass.jsonc). Do not put Bypass on `/login*`. The Worker then authenticates `/api` itself: app token, Access JWT header, or `CF_Authorization` cookie (so the browser UI keeps working). `curl -sI https://your-domain.example/api/me` should be `401` from the Worker, not a `302` to Access. `curl -sI https://your-domain.example/login/app` should still `302` to your Access team domain.
 
-Apply migration `0006_app_tokens.sql` before using this (`npx wrangler d1 migrations apply openline --remote`). A leftover pasted service token in the Android app still works if Access remains on `/api` (path A). Path B conflicts with that edge check; use passkey login instead.
+Apply migration `0006_app_tokens.sql` before using this (`npx wrangler d1 migrations apply openline --remote`). Household numbers need `0007_numbers.sql` (same `migrations apply` command). A leftover pasted service token in the Android app still works if Access remains on `/api` (path A). Path B conflicts with that edge check; use passkey login instead.
 
-### Bypass `/twilio*` on your custom domain
+### Bypass `/twilio*` and `/signalwire*` on your custom domain
 
-`https://your-worker.workers.dev/twilio/voice/incoming` should reach the Worker (GET `405`, unsigned POST `403`) once the workers.dev destination is on the bypass app. The same path on `https://your-domain.example` will `302` to Access until you add that hostname. Do not add a second Bypass app, and do not put a Bypass policy on **OpenLine** (that application has no path, so Everyone would open the UI and `/api`).
+`https://your-worker.workers.dev/twilio/voice/incoming` should reach the Worker (GET `405`, unsigned POST `403`) once the workers.dev destination is on the bypass app. The same path on `https://your-domain.example` will `302` to Access until you add that hostname. Prefer extra `/signalwire*` destinations on the same bypass app (or a sibling with the same Bypass / Everyone policy). Do not put a Bypass policy on **OpenLine** (that application has no path, so Everyone would open the UI and `/api`).
 
 1. Zero Trust → **Access controls** → **Applications** (older nav: Access → Applications).
 2. Open **OpenLine Twilio webhooks** → **Edit**.
@@ -140,6 +156,7 @@ Apply migration `0006_app_tokens.sql` before using this (`npx wrangler d1 migrat
    - The saved destination string must be `your-domain.example/twilio*` (same `twilio*` suffix that already works on workers.dev). A path of `twilio` without `*` does not match `/twilio/voice/incoming`.
 4. Keep the only policy as **Bypass Twilio webhooks**: action **Bypass**, Include **Everyone**. Do not add an Allow policy on this application.
 5. Save the application. [`access/twilio-webhook-bypass.jsonc`](access/twilio-webhook-bypass.jsonc) is a shape example for an API update — replace the hostnames with yours. An API update replaces the whole application, so a PUT must send both destinations and the existing policy id.
+6. Add the same Bypass destinations for `signalwire*` (`your-worker.workers.dev/signalwire*` and later `your-domain.example/signalwire*`) on that app or a sibling. Shape: [`access/signalwire-webhook-bypass.jsonc`](access/signalwire-webhook-bypass.jsonc).
 
 Do not turn on Workers & Pages → your Worker → **Access** “make this Worker private” / account-level Worker Access. That challenges every route, including the workers.dev bypass.
 
@@ -156,25 +173,39 @@ curl -sI https://your-domain.example/twilio/voice/incoming
 curl -sI https://your-domain.example/api/me
 ```
 
-Pass: the POST status is `403` and the response has no `Location` header (the Worker rejected the missing Twilio signature). GET is `405` with `Allow: POST`. `/api/me` is still `302` (or `401` from the Worker if you Bypass `/api*` for Android path B). Then switch the four Twilio console URLs in section 8. Child callbacks (`/twilio/voice/dial-complete`, `/twilio/voice/status`, `/twilio/voice/recording`) are built from the request host, so they follow whichever host received the webhook.
+Pass: the POST status is `403` and the response has no `Location` header (the Worker rejected the missing signature). GET is `405` with `Allow: POST`. `/api/me` is still `302` (or `401` from the Worker if you Bypass `/api*` for Android path B). Then switch the four console URLs in section 8. Child callbacks (`/twilio/voice/dial-complete`, `/twilio/voice/status`, `/twilio/voice/recording`, or the `/signalwire` twins) are built from `TWILIO_PUBLIC_ORIGIN` / `SIGNALWIRE_PUBLIC_ORIGIN` when set.
+
+Prove SignalWire the same way before pointing numbers at it:
+
+```bash
+curl -sI -X POST https://your-worker.workers.dev/signalwire/voice/incoming
+curl -sI -X POST https://your-domain.example/signalwire/voice/incoming
+```
+
+Expect Worker **403**, no Access `Location`. Unsigned POSTs must not be accepted. If SignalWire secrets are missing, that prefix returns **503**.
 
 ### Household login
 
 On application **OpenLine**, add an Allow policy (email selector) for household members. Choose identity providers (One-time PIN and Passkeys work well). Add addresses on that policy in the dashboard. Do not commit email addresses to git.
 
-## 5. Twilio number and TwiML App
+## 5. Carrier number, TwiML / Compatibility App, household lines
 
-HTTP method: **POST**. Twilio signs the full URL, so the console host must be the host that answered the curl check above.
+HTTP method: **POST**. The carrier signs the full URL, so the console host must be the host that answered the curl check above. **Every** household number on the active provider uses the **same** four URLs. The webhook `To` is the line that rang; outbound `From` is the line the user picked.
 
-| Twilio setting | Path |
-| --- | --- |
-| Phone number **A call comes in** (webhook) | `/twilio/voice/incoming` |
-| Phone number **A message comes in** | `/twilio/sms/incoming` |
-| Phone number **SMS status callback** | `/twilio/sms/status` (also set per outbound message) |
-| TwiML App **Voice Request URL** | `/twilio/voice/outbound` |
-| Optional status callback | `/twilio/voice/status` |
+| Role | Twilio (keep) | SignalWire (add) |
+| --- | --- | --- |
+| Inbound voice | `/twilio/voice/incoming` | `/signalwire/voice/incoming` |
+| Dial action | `/twilio/voice/dial-complete` | `/signalwire/voice/dial-complete` |
+| Status | `/twilio/voice/status` | `/signalwire/voice/status` |
+| Recording | `/twilio/voice/recording` | `/signalwire/voice/recording` |
+| Outbound app | `/twilio/voice/outbound` | `/signalwire/voice/outbound` |
+| Device join | Twilio Dial Client | `/signalwire/voice/join-device` |
+| SMS in / status | `/twilio/sms/incoming`, `/sms/status` | `/signalwire/sms/incoming`, `/sms/status` |
+| Relay WS | `/twilio/voice/relay` | omit (assistant is Twilio-only) |
 
-Section 8 has the production hosts. Until the custom-domain curl check passes, keep Twilio on `https://your-worker.workers.dev`. After it passes, use `https://your-domain.example`.
+Section 8 has the production hosts. Until the custom-domain curl check passes, keep webhooks on `https://your-worker.workers.dev`. After it passes, use `https://your-domain.example`.
+
+D1 `numbers` (`e164`, `label`, `is_default`) is the live list. Seed on first request from `TWILIO_PHONE_NUMBER` or `SIGNALWIRE_PHONE_NUMBER`. Inbound `To` that is not listed still parks and is upserted unlabeled. Outbound `from` that is missing uses the default; unknown From is HTTP 400. Inbox threads stay `conversations.peer_e164 UNIQUE` — two household lines talking to the same person share one thread. D1 columns `twilio_call_sid` / `twilio_sid` stay as opaque provider SIDs.
 
 ## Incoming calls (park then answer)
 
@@ -188,7 +219,12 @@ Ring timeout is a `ctx.waitUntil` task (`scheduler.wait`, chunked at 30s so the 
 
 `/twilio/voice/dial-complete` is the Dial `action` after **Answer** (the winner is Dialed as one Client) and leftover Gather/Dial statuses from older park TwiML. If the row is still `ringing` → Say+Record voicemail. If already claimed → empty TwiML (do not kill Alice or an in-progress Record). Caller hangup uses the existing status callback.
 
-**Answer** is the only Dial. `POST /api/calls/:sid/answer` with `X-OpenLine-Client` claims `ringing` → `in-progress` for that identity (0 rows → 409, **no** Twilio update). On success the Worker updates the parent Call with `<Dial>` of **that one** Client (`answerOnBridge`, `timeout=20`, `action=dial-complete`, Client `statusCallback`, `<Parameter name="parentCallSid"/>`). The browser arms auto-accept for the next Twilio incoming (or `accept()`s if it is already present). If that Dial never connects, the action hangs up the parent.
+**Answer** is the only Dial. `POST /api/calls/:sid/answer` with `X-OpenLine-Client` claims `ringing` → `in-progress` for that identity (0 rows → 409, **no** REST update). On success:
+
+- **Twilio:** the Worker updates the parent Call with `<Dial>` of **that one** Client (`answerOnBridge`, `timeout=20`, `action=dial-complete`, Client `statusCallback`, `<Parameter name="parentCallSid"/>`). The browser arms auto-accept for the next Twilio incoming (or `accept()`s if it is already present).
+- **SignalWire:** cXML `<Dial>` has no Client noun, and Fabric SAT is not Verto. On SAT mint the Worker lists Fabric subscriber resources, matches `subscriber.email` to the SAT `reference` (not SAT `subscriber_id`, which may be the inner id), and stores that resource's `canonical_uri` on `clients.fabric_address`. If no resource matches, it `POST`s `/api/fabric/resources/subscribers`. Answer **checks** `fabric_address` before claiming (`409` if missing, caller stays parked). On success it REST-creates a call to that address whose Voice URL is `/signalwire/voice/join-device`, then redirects the PSTN parent into the same named `<Conference>`. The device-leg status callback is tagged `?parent=` so a 20s no-answer sends the parent to voicemail. **Merge gate:** live Space smoke that list-by-email stores a callable address, Answer rings that client, and a missed device hits Record.
+
+If that Dial never connects, the action hangs up the parent. Hangup, park timeout, and recording fetch use the **provider stored on the call row** (and the webhook path prefix), not live `TELEPHONY_PROVIDER`, so an in-flight Twilio SID still talks to Twilio after cutover. Recording URLs are allowlisted (`api.twilio.com` / `recordings.twilio.com`, or `{space}.signalwire.com`).
 
 Hold music is household setting `settings.hold_music_url` (GET/PUT `/api/me` field `holdMusicUrl`). Default if empty: `https://s3.amazonaws.com/com.twilio.sounds.music/BusyStrings.mp3` (direct `audio/mpeg`). Must be a public http(s) URL Twilio can fetch.
 
@@ -217,7 +253,7 @@ Never: `in-progress` → voicemail / bot / canceled-by-sibling. Outbound Dial-co
 
 ## AI assistant (ConversationRelay)
 
-Workers Free cannot run Gemini Live audio (no Durable Objects). Speech stays on Twilio. `POST /api/calls/:sid/bot` claims `ringing` → `bot` and REST-updates the parent Call:
+Workers Free cannot run Gemini Live audio (no Durable Objects). Speech stays on Twilio. There is no cXML ConversationRelay on SignalWire; `POST /api/calls/:sid/bot` returns **501** without claiming the call when `TELEPHONY_PROVIDER=signalwire`. On Twilio, that route claims `ringing` → `bot` and REST-updates the parent Call:
 
 ```xml
 <Connect action="{origin}/twilio/voice/relay-action">
@@ -235,7 +271,7 @@ Create a **Standard API Key** (not Restricted) for Access Tokens. The TwiML App 
 
 ## 6. Pages UI
 
-Host the Blazor UI on Cloudflare Pages. Worker routes on the same hostname handle `/api/*` and `/twilio/*` (`routes` in `wrangler.jsonc`). `_redirects` is for Pages SPA fallback only; Worker asset deploys ignore it (`.assetsignore`).
+Host the Blazor UI on Cloudflare Pages. Worker routes on the same hostname handle `/api/*`, `/twilio/*`, and `/signalwire/*` (`routes` in `wrangler.jsonc`). `_redirects` is for Pages SPA fallback only; Worker asset deploys ignore it (`.assetsignore`). The web client loads **one** voice SDK from `GET /api/voice/token` `provider` (Twilio Voice JS or `@signalwire/js`). Audio never enters Blazor WASM.
 
 Before each UI deploy:
 
@@ -256,7 +292,7 @@ npx wrangler d1 migrations apply openline --local
 npx wrangler dev
 ```
 
-The API is at `http://localhost:8787/api/...` with the simulated Access user `dev@localhost`. Run the Blazor client with `dotnet run --project OpenLine.WebClient --launch-profile http` (http://localhost:5298). In Development it calls this Worker via `wwwroot/appsettings.Development.json` (`ApiBaseUrl`: `http://localhost:8787/`). Twilio cannot reach localhost unless you tunnel; use a deployed Worker for real calls/SMS.
+The API is at `http://localhost:8787/api/...` with the simulated Access user `dev@localhost`. Run the Blazor client with `dotnet run --project OpenLine.WebClient --launch-profile http` (http://localhost:5298). In Development it calls this Worker via `wwwroot/appsettings.Development.json` (`ApiBaseUrl`: `http://localhost:8787/`). Carriers cannot reach localhost unless you tunnel; use a deployed Worker for real calls/SMS.
 
 ## 8. Deploy
 
@@ -274,7 +310,7 @@ Secrets (production Worker). Confirm names before cutover. Run `secret put` only
 npx wrangler secret list
 ```
 
-Required names: `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_API_KEY`, `TWILIO_API_SECRET`, `TWILIO_TWIML_APP_SID`, `TWILIO_PHONE_NUMBER`, `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT`, `GEMINI_API_KEY`. Optional: `TWILIO_PUSH_CREDENTIAL_SID` (Android FCM), `ACCESS_CLIENT_ID` / `ACCESS_CLIENT_SECRET` (Android passkey while Access still protects `/api`).
+Required names while Twilio is active: `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_API_KEY`, `TWILIO_API_SECRET`, `TWILIO_TWIML_APP_SID`, `TWILIO_PHONE_NUMBER`, `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT`, `GEMINI_API_KEY`. Optional: `TWILIO_PUSH_CREDENTIAL_SID` (Android FCM), `ACCESS_CLIENT_ID` / `ACCESS_CLIENT_SECRET` (Android passkey while Access still protects `/api`). SignalWire names in section 3 stay unset until you cut over. Missing **active-provider** secrets return 503 on tokens/SMS/REST, not a crash on `/api/me`.
 
 Ship Worker + UI:
 
@@ -284,9 +320,9 @@ npx wrangler deploy
 npx wrangler pages deploy ../OpenLine.WebClient/bin/Release/net10.0/publish/wwwroot --project-name YOUR_PAGES_PROJECT
 ```
 
-**App:** `https://your-domain.example` (Pages + Worker `/api` and `/twilio` routes). Fallback: `https://your-worker.workers.dev`.
+**App:** `https://your-domain.example` (Pages + Worker `/api`, `/twilio`, and `/signalwire` routes). Fallback: `https://your-worker.workers.dev`.
 
-**Twilio webhooks** (HTTP POST). Leave these on workers.dev until section 4’s curl check against your custom domain passes:
+**Carrier webhooks** (HTTP POST). Leave these on workers.dev until section 4’s curl check against your custom domain passes. First merge still boots with zero SignalWire secrets and `TELEPHONY_PROVIDER=twilio`.
 
 | Setting | URL until the custom-domain check passes |
 | --- | --- |
@@ -305,13 +341,14 @@ Confirm `observability.enabled` and `observability.traces.enabled` remain `true`
 | --- | --- | --- |
 | GET | `/login/app` | Access passkey login for Android. Mints a long-lived app token and redirects to `openline://auth`. Same handler as `/api/app-login`. |
 | POST | `/api/logout` | Revokes the `Authorization: Bearer` app token (no-op for cookie/service-token sessions) |
-| GET/PUT | `/api/me` | Profile + `agentPrompt` + notify / DND / ring timeout / household `holdMusicUrl` |
+| GET/PUT | `/api/me` | Profile + `agentPrompt` + notify / DND / ring timeout / household `holdMusicUrl` + `provider` + `defaultE164` |
+| GET/PUT | `/api/numbers` | Household lines `{ provider, defaultE164, numbers: [{ e164, label, isDefault }] }`. PUT replaces the list; exactly one default |
 | POST/GET | `/api/clients` | Register / list household clients |
 | DELETE | `/api/clients/:id` | Revoke (`revoked_at`) |
 | PUT | `/api/clients/:id/push` | `{ endpoint, p256dh, auth }` |
 | PUT | `/api/clients/:id/voice-active` | `{ active: true\|false }` — owning user only; sets `voice_active_at` |
-| POST | `/api/calls/:sid/answer` | Claim ringing → `in-progress`, or bot → `in-progress` (take over). Header `X-OpenLine-Client` required. 409 if lost. |
-| POST | `/api/calls/:sid/bot` | Claim ringing → `bot` and start ConversationRelay. Header `X-OpenLine-Client` required. 409 if lost. |
+| POST | `/api/calls/:sid/answer` | Claim ringing → `in-progress`, or bot → `in-progress` (take over). Header `X-OpenLine-Client` required. 409 if lost. SignalWire: 409 before claim if the device has no stored `fabric_address`. |
+| POST | `/api/calls/:sid/bot` | Claim ringing → `bot` and start ConversationRelay (Twilio). **501** on SignalWire before claim. Header `X-OpenLine-Client` required. 409 if lost. |
 | POST | `/api/calls/:sid/hangup` | Ringing or bot → cancel everyone; in-progress only if identity is `answered_by_identity`. 409 otherwise. |
 | POST | `/api/calls/:sid/voicemail` | Ringing → voicemail + parent TwiML Record. In-progress and bot are 409. |
 | GET | `/api/calls/:sid/transcript` | Assistant and caller lines for that call. |
@@ -319,9 +356,11 @@ Confirm `observability.enabled` and `observability.traces.enabled` remain `true`
 | GET | `/api/conversations` | Ordered by `lastMessageAt` desc. `unread` is household-seen: an inbound message newer than `lastReadAt` |
 | POST | `/api/conversations/:id/read` | Sets household `last_read_at`. Any member opening the thread marks it seen for everyone |
 | GET | `/api/conversations/:id/messages` | Thread. Outbound messages include `deliveryStatus` (`queued`, `sending`, `sent`, `delivered`, `undelivered`, `failed`) |
-| POST | `/api/sms` | `{ to, body }` via Twilio. Always stores a row. Immediate Twilio failure is `deliveryStatus: failed` (HTTP 201) with `errorMessage`. Success stores the Twilio status and requests `/twilio/sms/status` |
+| POST | `/api/sms` | `{ to, body, from? }` via the active provider. Omit `from` → default household line. Unknown `from` is 400. Always stores a row. Immediate failure is `deliveryStatus: failed` (HTTP 201) with `errorMessage`. Success stores the provider status and requests `{prefix}/sms/status` |
 | GET | `/api/calls` | Recent first, limit 100 |
-| GET | `/api/voice/token` | Header `X-OpenLine-Client: <identity>` or `?identity=` |
+| POST | `/api/calls/outbound` | Removed (410). Do not insert client-supplied CallSids. |
+| POST | `/api/calls/place` | SignalWire only: `{ to, from? }`. REST-creates a Compatibility call to the stored `clients.fabric_address` whose Url is `/signalwire/voice/outbound?Dest=&Identity=` (query only). 409 on Twilio or if the device has not registered a Fabric address. |
+| GET | `/api/voice/token` | Header `X-OpenLine-Client: <identity>` or `?identity=`. Returns `{ token, identity, ttlSec, provider }`. Twilio JWT VoiceGrant or SignalWire Fabric SAT keyed to `clients.identity` |
 | GET | `/api/voicemails` | Includes `fromE164` and `listenedAt` (null until played) |
 | GET | `/api/voicemails/:id/audio` | Streams from R2 |
 | POST | `/api/voicemails/:id/listened` | Household listened flag. First play wins |
@@ -330,5 +369,20 @@ Confirm `observability.enabled` and `observability.traces.enabled` remain `true`
 
 ## Workers Free limits
 
-- No Durable Objects, KV, Queues, Workflows, or Containers. The assistant uses ConversationRelay (text over a Worker WebSocket), not a media bridge.
+- No Durable Objects, KV, Queues, Workflows, or Containers. The assistant uses ConversationRelay (text over a Worker WebSocket), not a media bridge. Do not add a media mixer for SignalWire.
+
+## Twilio → SignalWire cutover
+
+Never delete Twilio config. Rolling back is `TELEPHONY_PROVIDER=twilio` plus Twilio webhooks still configured.
+
+1. Ship the adapter with default `twilio`. Existing production does not move. Seed `numbers` from `TWILIO_PHONE_NUMBER`.
+2. Create a SignalWire Space, project token, signing key, number(s), Compatibility Application (`VoiceUrl` = `/signalwire/voice/outbound`).
+3. Put SignalWire secrets on the Worker. Leave Twilio secrets in place.
+4. Bypass + curl-prove `/signalwire/voice/incoming` on workers.dev, then the custom domain.
+5. Point **every** SignalWire number at the same `/signalwire/…` URLs. Place a test inbound/outbound/SMS/voicemail.
+6. Set `TELEPHONY_PROVIDER=signalwire` in wrangler vars. Add lines in Settings (or let inbound upsert). Clients pick up `provider` on the next token (reload web; Android re-register).
+7. Extra lines: buy/port on SignalWire, same webhooks, add in Settings, pick From on compose/keypad.
+8. Keep the Twilio number parked or cancel later. No SID backfill. In-flight Twilio CallSids stay on `calls.provider=twilio` so hangup/recording/park timeout keep using Twilio REST even after `TELEPHONY_PROVIDER=signalwire`. SignalWire webhooks require `SIGNALWIRE_SIGNING_KEY` (the API token is not a fallback).
+
+Porting a DID between vendors is **ops**, outside the Worker. After adding a number in the carrier console, add it in OpenLine Settings (or let the first inbound upsert it, then set default/label).
 - CPU budget is tight (~10 ms on the free bundled model). Voicemail recordings (max 180s) are read into an ArrayBuffer then stored in R2 — Twilio media is often chunked with no Content-Length, which R2 `put()` rejects. The Worker does not transcode audio. Gemini calls are `fetch` (I/O), and replies are short text.

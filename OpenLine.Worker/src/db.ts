@@ -31,6 +31,7 @@ export type ClientRow = {
   last_seen: string | null;
   revoked_at: string | null;
   voice_active_at: string | null;
+  fabric_address?: string | null;
 };
 
 export type ConversationRow = {
@@ -81,6 +82,8 @@ export type CallRow = {
   ended_at: string | null;
   duration_sec: number | null;
   updated_at: string;
+  /** Twilio or SignalWire. Stays on the row so REST after cutover uses the original host. */
+  provider?: "twilio" | "signalwire";
   /** Present on list/sync queries. Not a column. */
   agent_turn_count?: number;
 };
@@ -154,6 +157,7 @@ export type CallJson = {
   durationSec: number | null;
   updatedAt: string;
   agentTurnCount: number;
+  provider?: "twilio" | "signalwire";
 };
 
 export type AgentTurnRow = {
@@ -181,6 +185,34 @@ export type VoicemailJson = {
 export type VoicemailListJson = VoicemailJson & {
   fromE164: string | null;
 };
+
+export type NumberRow = {
+  e164: string;
+  label: string | null;
+  is_default: number;
+  created_at: string;
+};
+
+export type NumberJson = {
+  e164: string;
+  label: string | null;
+  isDefault: boolean;
+};
+
+export const E164_PATTERN = /^\+[1-9]\d{7,14}$/;
+export const NUMBER_LABEL_MAX_LEN = 80;
+
+export function isE164(value: string): boolean {
+  return E164_PATTERN.test(value.trim());
+}
+
+export function toNumber(row: NumberRow): NumberJson {
+  return {
+    e164: row.e164,
+    label: row.label,
+    isDefault: row.is_default !== 0,
+  };
+}
 
 export function nowIso(): string {
   return new Date().toISOString();
@@ -257,6 +289,7 @@ export function toCall(row: CallRow): CallJson {
     durationSec: row.duration_sec,
     updatedAt: row.updated_at,
     agentTurnCount: row.agent_turn_count ?? 0,
+    provider: row.provider === "signalwire" ? "signalwire" : "twilio",
   };
 }
 
@@ -489,6 +522,17 @@ export async function touchClient(db: D1Database, identity: string, lastSeen: st
   await db
     .prepare(`UPDATE clients SET last_seen = ? WHERE identity = ? AND revoked_at IS NULL`)
     .bind(lastSeen, identity)
+    .run();
+}
+
+export async function setClientFabricAddress(
+  db: D1Database,
+  identity: string,
+  fabricAddress: string | null,
+): Promise<void> {
+  await db
+    .prepare(`UPDATE clients SET fabric_address = ? WHERE identity = ?`)
+    .bind(fabricAddress, identity)
     .run();
 }
 
@@ -739,12 +783,13 @@ export async function insertCall(
   db: D1Database,
   row: CallRow,
 ): Promise<boolean> {
+  const provider = row.provider === "signalwire" ? "signalwire" : "twilio";
   const result = await db
     .prepare(
       `INSERT INTO calls (
          id, twilio_call_sid, direction, from_e164, to_e164, status,
-         answered_by_email, answered_by_identity, started_at, ended_at, duration_sec, updated_at
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         answered_by_email, answered_by_identity, started_at, ended_at, duration_sec, updated_at, provider
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(twilio_call_sid) DO NOTHING`,
     )
     .bind(
@@ -760,6 +805,7 @@ export async function insertCall(
       row.ended_at,
       row.duration_sec,
       row.updated_at,
+      provider,
     )
     .run();
   return (result.meta.changes ?? 0) > 0;
@@ -1059,4 +1105,73 @@ export async function syncSince(
     voicemails: voicemails.results,
     removedVoicemailIds: removed.results.map((row) => row.id),
   };
+}
+
+export async function listNumbers(db: D1Database): Promise<NumberRow[]> {
+  const result = await db
+    .prepare(`SELECT e164, label, is_default, created_at FROM numbers ORDER BY is_default DESC, created_at ASC`)
+    .all<NumberRow>();
+  return result.results;
+}
+
+export async function getDefaultNumber(db: D1Database): Promise<NumberRow | null> {
+  return db
+    .prepare(`SELECT e164, label, is_default, created_at FROM numbers WHERE is_default = 1 LIMIT 1`)
+    .first<NumberRow>();
+}
+
+export async function getNumber(db: D1Database, e164: string): Promise<NumberRow | null> {
+  return db
+    .prepare(`SELECT e164, label, is_default, created_at FROM numbers WHERE e164 = ?`)
+    .bind(e164)
+    .first<NumberRow>();
+}
+
+export async function insertNumber(
+  db: D1Database,
+  row: { e164: string; label: string | null; isDefault: boolean; createdAt: string },
+): Promise<void> {
+  await db
+    .prepare(`INSERT INTO numbers (e164, label, is_default, created_at) VALUES (?, ?, ?, ?)`)
+    .bind(row.e164, row.label, row.isDefault ? 1 : 0, row.createdAt)
+    .run();
+}
+
+export async function upsertInboundNumber(db: D1Database, e164: string, createdAt: string): Promise<void> {
+  try {
+    await db
+      .prepare(
+        `INSERT INTO numbers (e164, label, is_default, created_at)
+         VALUES (?, NULL, CASE WHEN (SELECT COUNT(*) FROM numbers) = 0 THEN 1 ELSE 0 END, ?)
+         ON CONFLICT(e164) DO NOTHING`,
+      )
+      .bind(e164, createdAt)
+      .run();
+  } catch {
+    await db
+      .prepare(
+        `INSERT INTO numbers (e164, label, is_default, created_at)
+         VALUES (?, NULL, 0, ?)
+         ON CONFLICT(e164) DO NOTHING`,
+      )
+      .bind(e164, createdAt)
+      .run();
+  }
+}
+
+export async function replaceNumbers(
+  db: D1Database,
+  rows: Array<{ e164: string; label: string | null; isDefault: boolean }>,
+  createdAt: string,
+): Promise<NumberRow[]> {
+  const statements = [
+    db.prepare(`DELETE FROM numbers`),
+    ...rows.map((row) =>
+      db
+        .prepare(`INSERT INTO numbers (e164, label, is_default, created_at) VALUES (?, ?, ?, ?)`)
+        .bind(row.e164, row.label, row.isDefault ? 1 : 0, createdAt),
+    ),
+  ];
+  await db.batch(statements);
+  return listNumbers(db);
 }

@@ -75,6 +75,8 @@ private fun IncomingScreen(
     val banner by repository.banner.collectAsStateWithLifecycle()
     val synced by repository.synced.collectAsStateWithLifecycle()
     val busy by repository.busy.collectAsStateWithLifecycle()
+    val me by repository.me.collectAsStateWithLifecycle()
+    val signalWire = me?.provider.equals("signalwire", ignoreCase = true)
     val context = androidx.compose.ui.platform.LocalContext.current
     val scope = rememberCoroutineScope()
     var now by remember { mutableIntStateOf(0) }
@@ -130,12 +132,19 @@ private fun IncomingScreen(
         }
         Spacer(Modifier.height(36.dp))
         if (!voice.connected && !voice.calling) {
+            if (signalWire) {
+                Text(
+                    "This phone cannot take SignalWire audio. Answer from the web client.",
+                    color = MaterialTheme.colorScheme.secondary,
+                )
+                Spacer(Modifier.height(12.dp))
+            }
             Button(
                 onClick = {
                     val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
                     if (granted) scope.launch { repository.answer(sid) } else mic.launch(Manifest.permission.RECORD_AUDIO)
                 },
-                enabled = !busy && sid.isNotBlank(),
+                enabled = !busy && sid.isNotBlank() && !signalWire,
                 modifier = Modifier.fillMaxWidth(),
             ) { Text("Answer") }
             Spacer(Modifier.height(12.dp))

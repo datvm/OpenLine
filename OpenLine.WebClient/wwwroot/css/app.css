@@ -146,6 +146,13 @@ label.check input {
     font-size: 0.85rem;
 }
 
+.number-row {
+    display: grid;
+    gap: 0.5rem;
+    padding-bottom: 0.7rem;
+    border-bottom: 1px solid var(--line);
+}
+
 .preset-row {
     display: flex;
     flex-wrap: wrap;
@@ -469,6 +476,10 @@ label.check input {
 .bubble-error {
     margin-top: 0.15rem;
     font-size: 0.75rem;
+}
+
+.compose-from {
+    margin-bottom: 0.5rem;
 }
 
 .compose {

@@ -15,6 +15,14 @@
 		{
 			"type": "public",
 			"uri": "openline.lukevo.com/twilio*"
+		},
+		{
+			"type": "public",
+			"uri": "openline.lukevo.workers.dev/signalwire*"
+		},
+		{
+			"type": "public",
+			"uri": "openline.lukevo.com/signalwire*"
 		}
 	],
 	"policies": [

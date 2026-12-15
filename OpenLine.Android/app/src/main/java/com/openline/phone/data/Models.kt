@@ -8,7 +8,23 @@ data class Me(
     val doNotRing: Boolean = false,
     val ringTimeoutSec: Int = 20,
     val holdMusicUrl: String? = null,
+    val provider: String? = null,
+    val defaultE164: String? = null,
 )
+
+data class HouseholdNumber(
+    val e164: String = "",
+    val label: String? = null,
+    val isDefault: Boolean = false,
+)
+
+data class NumbersResponse(
+    val provider: String? = null,
+    val defaultE164: String? = null,
+    val numbers: List<HouseholdNumber>? = null,
+)
+
+data class SaveNumbersRequest(val numbers: List<HouseholdNumber>)
 
 data class MeUpdate(
     val name: String?,
@@ -99,6 +115,7 @@ data class VoiceToken(
     val token: String = "",
     val identity: String = "",
     val ttlSec: Int = 0,
+    val provider: String = "twilio",
 )
 
 data class ErrorBody(val error: String? = null)

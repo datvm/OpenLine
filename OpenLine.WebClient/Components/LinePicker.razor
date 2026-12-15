@@ -1,0 +1,19 @@
+@if (State.Numbers.Count > 1)
+{
+    <label>
+        From
+        <select value="@State.SelectedFrom" @onchange="OnChange" aria-label="Household line">
+            @foreach (var line in State.Numbers)
+            {
+                <option value="@line.E164">@Display.Line(line)</option>
+            }
+        </select>
+    </label>
+}
+
+@code {
+    [Inject] public AppState State { get; set; } = default!;
+
+    private Task OnChange(ChangeEventArgs e) =>
+        State.SetSelectedFromAsync(e.Value as string);
+}

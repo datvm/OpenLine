@@ -1,43 +1,91 @@
-// Twilio Voice lives entirely in the browser. Never send MediaStream/PCM into WASM.
+// Voice audio stays in the browser. Never send MediaStream/PCM into WASM.
 // C# may only call: init, register, unregister, accept, armAutoAccept, disarmAutoAccept, ignore, hangup, mute, connect, destroy.
-// reject() is not a claiming action and is unused — End call hangs up everyone via the Worker.
+// Load exactly one SDK from token.provider (Twilio.Device or @signalwire/js).
 (function (global) {
+  const TWILIO_SDK = "https://cdn.jsdelivr.net/npm/@twilio/voice-sdk@2.19.0/dist/twilio.min.js";
+  const SIGNALWIRE_SDK = "https://cdn.jsdelivr.net/npm/@signalwire/js@4.0.0-rc.5/+esm";
+
   const voice = {
+    _provider: null,
     _device: null,
+    _client: null,
     _call: null,
     _dotnet: null,
     _identity: null,
     _registering: null,
     _autoAcceptNext: false,
-    _autoAcceptTimer: null
+    _autoAcceptTimer: null,
+    _swIncoming: null
   };
 
   function invoke(method, ...args) {
     if (!voice._dotnet) return;
     Promise.resolve(voice._dotnet.invokeMethodAsync(method, ...args)).catch((err) => {
-      console.warn('OpenLine voice callback failed', method, err);
+      console.warn("OpenLine voice callback failed", method, err);
     });
   }
 
   function errorMessage(err) {
-    if (!err) return 'Voice error';
-    if (typeof err === 'string') return err;
+    if (!err) return "Voice error";
+    if (typeof err === "string") return err;
     return err.message || err.description || err.twilioError?.message || String(err);
   }
 
   function customParam(call, name) {
     const params = call && call.customParameters;
-    if (!params) return '';
-    if (typeof params.get === 'function') {
-      return params.get(name) || '';
+    if (!params) return "";
+    if (typeof params.get === "function") {
+      return params.get(name) || "";
     }
-    if (typeof params === 'object' && params[name]) {
+    if (typeof params === "object" && params[name]) {
       return params[name];
     }
-    return '';
+    return "";
   }
 
-  function bindCall(call) {
+  function loadScript(src) {
+    return new Promise((resolve, reject) => {
+      const existing = document.querySelector(`script[data-openline-sdk="${src}"]`);
+      if (existing) {
+        resolve();
+        return;
+      }
+      const el = document.createElement("script");
+      el.src = src;
+      el.async = true;
+      el.dataset.openlineSdk = src;
+      el.onload = () => resolve();
+      el.onerror = () => reject(new Error("Failed to load voice SDK"));
+      document.head.appendChild(el);
+    });
+  }
+
+  function remoteAudio() {
+    let el = document.getElementById("openline-remote-audio");
+    if (!el) {
+      el = document.createElement("audio");
+      el.id = "openline-remote-audio";
+      el.autoplay = true;
+      el.setAttribute("playsinline", "");
+      el.hidden = true;
+      document.body.appendChild(el);
+    }
+    return el;
+  }
+
+  function attachRemote(call) {
+    const audio = remoteAudio();
+    const apply = (stream) => {
+      if (stream) audio.srcObject = stream;
+    };
+    if (call.remoteStream$ && typeof call.remoteStream$.subscribe === "function") {
+      call.remoteStream$.subscribe(apply);
+    } else if (call.remoteStream) {
+      apply(call.remoteStream);
+    }
+  }
+
+  function bindTwilioCall(call) {
     voice._call = call;
     let finished = false;
 
@@ -50,55 +98,167 @@
     }
 
     const watch = setInterval(() => {
-      const status = typeof call.status === 'function' ? call.status() : '';
-      if (status === 'closed') finish('OnDisconnect');
+      const status = typeof call.status === "function" ? call.status() : "";
+      if (status === "closed") finish("OnDisconnect");
     }, 400);
 
-    call.on('accept', () => invoke('OnConnect'));
-    call.on('disconnect', () => finish('OnDisconnect'));
-    call.on('cancel', () => finish('OnCancel'));
-    call.on('reject', () => finish('OnCancel'));
-    call.on('error', (err) => invoke('OnError', errorMessage(err)));
+    call.on("accept", () => invoke("OnConnect"));
+    call.on("disconnect", () => finish("OnDisconnect"));
+    call.on("cancel", () => finish("OnCancel"));
+    call.on("reject", () => finish("OnCancel"));
+    call.on("error", (err) => invoke("OnError", errorMessage(err)));
   }
 
-  async function init(token, identity, dotnetRef) {
-    voice._dotnet = dotnetRef;
-    voice._identity = identity;
-
-    if (typeof Twilio === 'undefined' || !Twilio.Device) {
-      invoke('OnError', 'Twilio Voice SDK failed to load.');
-      return;
+  function bindSwCall(call) {
+    voice._call = call;
+    attachRemote(call);
+    let finished = false;
+    function finish(method) {
+      if (finished) return;
+      finished = true;
+      if (voice._call === call) voice._call = null;
+      invoke(method);
     }
+    const status$ = call.status$ || call.state$;
+    if (status$ && typeof status$.subscribe === "function") {
+      status$.subscribe((state) => {
+        const value = String(state || "").toLowerCase();
+        if (value === "answered" || value === "active" || value === "connected") invoke("OnConnect");
+        if (value === "hangup" || value === "ended" || value === "completed" || value === "destroy") {
+          finish("OnDisconnect");
+        }
+        if (value === "cancel" || value === "canceled" || value === "rejected") finish("OnCancel");
+      });
+    }
+    if (typeof call.on === "function") {
+      call.on("destroy", () => finish("OnDisconnect"));
+      call.on("hangup", () => finish("OnDisconnect"));
+    }
+  }
 
+  function onSwIncoming(call) {
+    if (!call) return;
+    bindSwCall(call);
+    const from = call.fromName && call.fromName !== "_undef_" ? call.fromName : call.from || "";
+    const parentSid =
+      (call.userVariables && (call.userVariables.parentCallSid || call.userVariables.ParentCallSid)) ||
+      customParam(call, "parentCallSid") ||
+      "";
+    invoke("OnIncoming", String(from), String(parentSid));
+    acceptPending();
+  }
+
+  async function ensureTwilio() {
+    if (typeof Twilio !== "undefined" && Twilio.Device) return;
+    await loadScript(TWILIO_SDK);
+    if (typeof Twilio === "undefined" || !Twilio.Device) {
+      throw new Error("Twilio Voice SDK failed to load.");
+    }
+  }
+
+  async function ensureSignalWire() {
+    if (voice._swMod) return voice._swMod;
+    const mod = await import(SIGNALWIRE_SDK);
+    voice._swMod = mod;
+    return mod;
+  }
+
+  async function initTwilio(token, identity) {
+    await ensureTwilio();
     if (voice._device) {
       voice._device.updateToken(token);
       return;
     }
-
     const device = new Twilio.Device(token, {
       closeProtection: true,
-      codecPreferences: ['opus', 'pcmu']
+      codecPreferences: ["opus", "pcmu"]
     });
-
-    device.on('incoming', (call) => {
-      bindCall(call);
-      const from = (call.parameters && (call.parameters.From || call.parameters.from))
-        || call.from
-        || '';
-      const parentSid = customParam(call, 'parentCallSid') || customParam(call, 'ParentCallSid') || '';
-      invoke('OnIncoming', String(from), String(parentSid));
+    device.on("incoming", (call) => {
+      bindTwilioCall(call);
+      const from = (call.parameters && (call.parameters.From || call.parameters.from)) || call.from || "";
+      const parentSid = customParam(call, "parentCallSid") || customParam(call, "ParentCallSid") || "";
+      invoke("OnIncoming", String(from), String(parentSid));
       acceptPending();
     });
-
-    device.on('error', (err) => invoke('OnError', errorMessage(err)));
-    device.on('unregistered', () => { /* C# tracks register() success */ });
-
+    device.on("error", (err) => invoke("OnError", errorMessage(err)));
     voice._device = device;
+    voice._identity = identity;
+  }
+
+  async function initSignalWire(token, identity) {
+    const mod = await ensureSignalWire();
+    const SignalWire = mod.SignalWire || mod.default?.SignalWire;
+    const StaticCredentialProvider =
+      mod.StaticCredentialProvider || mod.default?.StaticCredentialProvider;
+    if (!SignalWire || !StaticCredentialProvider) {
+      throw new Error("SignalWire Browser SDK failed to load.");
+    }
+    if (voice._client && typeof voice._client.disconnect === "function") {
+      try {
+        await voice._client.disconnect();
+      } catch (_) { /* ignore */ }
+    }
+    const client = new SignalWire(new StaticCredentialProvider({ token }), {
+      skipRegister: true,
+      skipConnection: true
+    });
+    voice._client = client;
+    voice._identity = identity;
+    if (voice._swIncoming && typeof voice._swIncoming.unsubscribe === "function") {
+      voice._swIncoming.unsubscribe();
+    }
+    const stream = client.session?.incomingCalls$ || client.incomingCalls$;
+    if (stream && typeof stream.subscribe === "function") {
+      voice._swIncoming = stream.subscribe((calls) => {
+        const ringing = (calls || []).find((item) => {
+          const status = String(item.status || item.state || "").toLowerCase();
+          return status === "ringing" || status === "created";
+        });
+        if (ringing) onSwIncoming(ringing);
+      });
+    }
+    if (typeof client.on === "function") {
+      client.on("incoming", onSwIncoming);
+    }
+  }
+
+  async function init(token, identity, provider, dotnetRef) {
+    voice._dotnet = dotnetRef;
+    voice._identity = identity;
+    const next = (provider || "twilio").toString().toLowerCase() === "signalwire" ? "signalwire" : "twilio";
+    try {
+      if (voice._provider && voice._provider !== next) {
+        await destroyInternal();
+        voice._dotnet = dotnetRef;
+        voice._identity = identity;
+      }
+      voice._provider = next;
+      if (next === "signalwire") {
+        await initSignalWire(token, identity);
+      } else {
+        await initTwilio(token, identity);
+      }
+    } catch (err) {
+      invoke("OnError", errorMessage(err));
+    }
   }
 
   async function register() {
+    if (voice._provider === "signalwire") {
+      if (!voice._client) throw new Error("Voice is not initialized.");
+      if (!voice._registering) {
+        voice._registering = Promise.resolve()
+          .then(() => (typeof voice._client.connect === "function" ? voice._client.connect() : null))
+          .then(() => (typeof voice._client.register === "function" ? voice._client.register() : null))
+          .finally(() => {
+            voice._registering = null;
+          });
+      }
+      await voice._registering;
+      return;
+    }
     if (!voice._device) {
-      throw new Error('Voice is not initialized.');
+      throw new Error("Voice is not initialized.");
     }
     if (!voice._registering) {
       voice._registering = voice._device.register().finally(() => {
@@ -109,6 +269,12 @@
   }
 
   async function unregister() {
+    if (voice._provider === "signalwire") {
+      try {
+        await voice._client?.unregister?.();
+      } catch (_) { /* ignore */ }
+      return;
+    }
     if (!voice._device) return;
     try {
       await voice._device.unregister();
@@ -125,11 +291,13 @@
 
   function acceptPending() {
     if (!voice._autoAcceptNext || !voice._call) return;
-    const status = typeof voice._call.status === 'function' ? voice._call.status() : 'pending';
-    if (status && status !== 'pending' && status !== 'ringing') return;
+    const call = voice._call;
+    const status = typeof call.status === "function" ? call.status() : call.status || "pending";
+    if (status && status !== "pending" && status !== "ringing" && status !== "created") return;
     clearAutoAccept();
     try {
-      voice._call.accept();
+      if (typeof call.answer === "function") call.answer({ audio: true, video: false });
+      else if (typeof call.accept === "function") call.accept();
     } catch (_) { /* ignore */ }
   }
 
@@ -145,21 +313,35 @@
   }
 
   function accept() {
-    voice._call?.accept();
+    const call = voice._call;
+    if (!call) return;
+    if (typeof call.answer === "function") call.answer({ audio: true, video: false });
+    else call.accept?.();
   }
 
   function ignore() {
     clearAutoAccept();
     try {
-      voice._call?.ignore();
+      voice._call?.ignore?.();
+      voice._call?.reject?.();
     } catch (_) { /* ignore */ }
   }
 
-  function hangup() {
+  async function hangupCall(call) {
+    if (!call) return;
+    for (const method of ["disconnect", "hangup", "leave", "end", "destroy"]) {
+      if (typeof call[method] === "function") {
+        try {
+          await call[method]();
+        } catch (_) { /* ignore */ }
+        return;
+      }
+    }
+  }
+
+  async function hangup() {
     clearAutoAccept();
-    try {
-      voice._call?.disconnect();
-    } catch (_) { /* ignore */ }
+    await hangupCall(voice._call);
     try {
       voice._device?.disconnectAll();
     } catch (_) { /* ignore */ }
@@ -167,32 +349,63 @@
   }
 
   function mute(muted) {
-    voice._call?.mute(!!muted);
-  }
-
-  async function connect(e164) {
-    if (!voice._device) {
-      throw new Error('Voice is not initialized.');
+    const call = voice._call;
+    if (!call) return;
+    if (typeof call.mute === "function") call.mute(!!muted);
+    else if (typeof call.setMuted === "function") call.setMuted(!!muted);
+    else if (call.localStream) {
+      call.localStream.getAudioTracks().forEach((track) => {
+        track.enabled = !muted;
+      });
     }
-    const call = await voice._device.connect({
-      params: { To: e164, to: e164 }
-    });
-    bindCall(call);
   }
 
-  function destroy() {
+  async function connect(e164, fromE164) {
+    if (voice._provider === "signalwire") {
+      throw new Error("SignalWire outbound is placed by the Worker, not Fabric dial.");
+    }
+    if (!voice._device) {
+      throw new Error("Voice is not initialized.");
+    }
+    const params = { To: e164, to: e164 };
+    if (fromE164) {
+      params.From = fromE164;
+      params.from = fromE164;
+    }
+    const call = await voice._device.connect({ params });
+    bindTwilioCall(call);
+    return "";
+  }
+
+  async function destroyInternal() {
     clearAutoAccept();
-    hangup();
+    await hangup();
     try {
-      voice._device?.unregister();
+      await voice._device?.unregister();
     } catch (_) { /* ignore */ }
     try {
       voice._device?.destroy();
     } catch (_) { /* ignore */ }
+    try {
+      await voice._client?.unregister?.();
+    } catch (_) { /* ignore */ }
+    try {
+      await voice._client?.disconnect?.();
+    } catch (_) { /* ignore */ }
+    if (voice._swIncoming && typeof voice._swIncoming.unsubscribe === "function") {
+      voice._swIncoming.unsubscribe();
+    }
     voice._device = null;
+    voice._client = null;
     voice._call = null;
-    voice._dotnet = null;
     voice._registering = null;
+    voice._swIncoming = null;
+    voice._provider = null;
+  }
+
+  async function destroy() {
+    await destroyInternal();
+    voice._dotnet = null;
   }
 
   global.openLineVoice = {

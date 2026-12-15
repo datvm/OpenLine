@@ -48,7 +48,7 @@
             Hold music URL
             <input type="url" @bind="_holdMusicUrl" placeholder="https://" autocomplete="off" />
         </label>
-        <p class="muted">Public https audio that Twilio can fetch (mp3 or wav). Household-wide.</p>
+        <p class="muted">Public https audio the carrier can fetch (mp3 or wav). Household-wide.</p>
         <div class="preset-row" role="group" aria-label="Hold music presets">
             @foreach (var preset in HoldMusicPresets)
             {
@@ -59,6 +59,47 @@
         @if (_saved)
         {
             <p class="muted">Saved.</p>
+        }
+    </form>
+</section>
+
+<section class="panel" aria-label="Household numbers">
+    <h2>Household numbers</h2>
+    <p class="muted">
+        Provider: @(State.Me?.Provider ?? State.Provider). Every listed E.164 belongs to this provider.
+        Point each number at the same webhook URLs in the carrier console.
+    </p>
+    @if (!string.IsNullOrEmpty(_numbersError))
+    {
+        <p class="field-error">@_numbersError</p>
+    }
+    <form class="stack" @onsubmit="SaveNumbersAsync" @onsubmit:preventDefault>
+        @for (var i = 0; i < _numbers.Count; i++)
+        {
+            var index = i;
+            <div class="number-row">
+                <label>
+                    Number
+                    <input type="tel" inputmode="tel" placeholder="+15551234567" @bind="_numbers[index].E164" />
+                </label>
+                <label>
+                    Label
+                    <input type="text" placeholder="Home" @bind="_numbers[index].Label" />
+                </label>
+                <label class="check">
+                    <input type="radio" name="default-number" checked="@_numbers[index].IsDefault" @onchange="() => SetDefault(index)" />
+                    Default
+                </label>
+                <button type="button" class="btn compact" @onclick="() => RemoveNumber(index)" disabled="@(_numbers.Count <= 1)">Remove</button>
+            </div>
+        }
+        <div class="preset-row">
+            <button type="button" class="btn compact" @onclick="AddNumber">Add number</button>
+            <button type="submit" class="btn primary">Save numbers</button>
+        </div>
+        @if (_numbersSaved)
+        {
+            <p class="muted">Numbers saved.</p>
         }
     </form>
 </section>
@@ -153,6 +194,17 @@
     private string _holdMusicUrl = HoldMusicPresets[0].Url;
     private bool _saved;
     private bool _hydrated;
+    private readonly List<NumberDraft> _numbers = [];
+    private bool _numbersSaved;
+    private string? _numbersError;
+    private bool _numbersHydrated;
+
+    private sealed class NumberDraft
+    {
+        public string E164 { get; set; } = "";
+        public string Label { get; set; } = "";
+        public bool IsDefault { get; set; }
+    }
 
     protected override void OnInitialized()
     {
@@ -169,6 +221,7 @@
     private void OnChanged()
     {
         HydrateFromMe();
+        HydrateNumbers();
         InvokeAsync(StateHasChanged);
     }
 
@@ -189,6 +242,89 @@
             ? HoldMusicPresets[0].Url
             : State.Me.HoldMusicUrl;
         _hydrated = true;
+    }
+
+    private void HydrateNumbers()
+    {
+        if (_numbersHydrated && State.Numbers.Count > 0)
+            return;
+        if (State.Numbers.Count == 0 && _numbers.Count > 0)
+            return;
+
+        _numbers.Clear();
+        foreach (var number in State.Numbers)
+        {
+            _numbers.Add(new NumberDraft
+            {
+                E164 = number.E164,
+                Label = number.Label ?? "",
+                IsDefault = number.IsDefault
+            });
+        }
+        if (_numbers.Count == 0 && !string.IsNullOrEmpty(State.Me?.DefaultE164))
+        {
+            _numbers.Add(new NumberDraft { E164 = State.Me.DefaultE164, IsDefault = true });
+        }
+        if (_numbers.Count == 0)
+            _numbers.Add(new NumberDraft { IsDefault = true });
+        _numbersHydrated = State.Numbers.Count > 0;
+    }
+
+    private void AddNumber() => _numbers.Add(new NumberDraft());
+
+    private void RemoveNumber(int index)
+    {
+        if (_numbers.Count <= 1)
+            return;
+        var wasDefault = _numbers[index].IsDefault;
+        _numbers.RemoveAt(index);
+        if (wasDefault)
+            _numbers[0].IsDefault = true;
+    }
+
+    private void SetDefault(int index)
+    {
+        for (var i = 0; i < _numbers.Count; i++)
+            _numbers[i].IsDefault = i == index;
+    }
+
+    private async Task SaveNumbersAsync()
+    {
+        _numbersSaved = false;
+        _numbersError = null;
+        var parsed = new List<NumberDto>();
+        foreach (var draft in _numbers)
+        {
+            if (!Display.TryNormalizeE164(draft.E164, out var e164))
+            {
+                _numbersError = "Each number must be E.164, for example +15551234567.";
+                return;
+            }
+            parsed.Add(new NumberDto(e164, string.IsNullOrWhiteSpace(draft.Label) ? null : draft.Label.Trim(), draft.IsDefault));
+        }
+        if (parsed.Count == 0)
+        {
+            _numbersError = "Add at least one household number.";
+            return;
+        }
+        if (parsed.Select(n => n.E164).Distinct(StringComparer.Ordinal).Count() != parsed.Count)
+        {
+            _numbersError = "Duplicate numbers are not allowed.";
+            return;
+        }
+        if (!parsed.Any(n => n.IsDefault))
+            parsed[0] = parsed[0] with { IsDefault = true };
+
+        var saved = await State.SaveNumbersAsync(parsed);
+        if (saved is null)
+        {
+            _numbersError = State.ActionError ?? "Could not save household numbers.";
+            return;
+        }
+
+        _numbersHydrated = false;
+        HydrateNumbers();
+        _numbersSaved = true;
     }
 
     private async Task SaveMeAsync()
