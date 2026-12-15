@@ -7,6 +7,7 @@ import {
   dialClientTwimlXml,
   fabricSubscriberAddress,
   fromEnv,
+  pickFabricAddress,
   recordingUrlAllowed,
   signalwireProvider,
   twilioProvider,
@@ -126,6 +127,9 @@ describe("provider REST and XML", () => {
     expect(deviceXml).not.toContain("<Client");
     expect(deviceXml).not.toContain("<Verto");
     expect(fabricSubscriberAddress("Alice_web_ab12")).toBe("/private/alice_web_ab12");
+    expect(pickFabricAddress([{ canonical_uri: "/public/x" }, { canonical_uri: "/private/alice_web_ab12" }])).toBe(
+      "/private/alice_web_ab12",
+    );
     expect(recordingUrlAllowed("twilio", "https://api.twilio.com/2010-04-01/Accounts/AC1/Recordings/RE1")).toBe(true);
     expect(recordingUrlAllowed("signalwire", "https://api.twilio.com/2010-04-01/Accounts/AC1/Recordings/RE1", "example")).toBe(
       false,
@@ -151,16 +155,26 @@ describe("provider REST and XML", () => {
     globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
       const headers = new Headers(init?.headers);
+      if (url.includes("/addresses")) {
+        return Response.json({
+          data: [{ canonical_uri: "/private/alice-web-ab12", name: "alice-web-ab12" }],
+        });
+      }
       captured.url = url;
       captured.body = typeof init?.body === "string" ? init.body : "";
       captured.auth = headers.get("Authorization");
-      return Response.json({ token: "sat-token" });
+      return Response.json({ token: "sat-token", subscriber_id: "sub-1" });
     };
     try {
       const issued = await signalwireProvider(env).issueVoiceToken("alice_web_ab12");
-      expect(issued).toEqual({ token: "sat-token", ttlSec: 3600, provider: "signalwire" });
+      expect(issued).toEqual({
+        token: "sat-token",
+        ttlSec: 3600,
+        provider: "signalwire",
+        fabricAddress: "/private/alice-web-ab12",
+      });
       expect(captured.url).toBe("https://example.signalwire.com/api/fabric/subscribers/tokens");
-      expect(JSON.parse(captured.body || "{}")).toMatchObject({ reference: "alice_web_ab12" });
+      expect(JSON.parse(captured.body || "{}")).toMatchObject({ reference: "alice_web_ab12@openline.invalid" });
       expect(captured.auth).toMatch(/^Basic /);
     } finally {
       globalThis.fetch = original;
@@ -395,6 +409,55 @@ describe("join-device and stored provider", () => {
       expect(result.status).toBe(200);
       expect(captured.some((url) => url.includes("api.twilio.com"))).toBe(true);
       expect(captured.some((url) => url.includes("signalwire.com"))).toBe(false);
+    } finally {
+      globalThis.fetch = original;
+    }
+  });
+
+  it("sends the parent to voicemail when the SignalWire device leg times out", async () => {
+    const db = createMemoryD1();
+    const env = testEnv(db, {
+      TELEPHONY_PROVIDER: "signalwire",
+      SIGNALWIRE_SPACE: "example",
+      SIGNALWIRE_PROJECT_ID: "PJabc",
+      SIGNALWIRE_API_TOKEN: "api-token",
+      SIGNALWIRE_SIGNING_KEY: "signing-key",
+    });
+    await insertCall(db, {
+      id: "call1",
+      twilio_call_sid: "CA_parent",
+      direction: "inbound",
+      from_e164: "+15555551000",
+      to_e164: "+15555550199",
+      status: "in-progress",
+      answered_by_email: "ada@house.test",
+      answered_by_identity: "ada_web_ab12",
+      started_at: "2026-12-15T00:00:00.000Z",
+      ended_at: null,
+      duration_sec: null,
+      updated_at: "2026-12-15T00:00:00.000Z",
+      provider: "signalwire",
+    });
+    const captured: { url: string; body: string }[] = [];
+    const original = globalThis.fetch;
+    globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      captured.push({ url, body: typeof init?.body === "string" ? init.body : String(init?.body ?? "") });
+      return new Response("{}", { status: 200 });
+    };
+    try {
+      const url = `${ORIGIN}/signalwire/voice/status?parent=CA_parent`;
+      const response = await worker.fetch(
+        signedPost(url, { CallSid: "CA_device", CallStatus: "no-answer" }, "signing-key", "X-SignalWire-Signature"),
+        env,
+        idleCtx(),
+      );
+      expect(response.status).toBe(204);
+      expect((await getCallByTwilioSid(db, "CA_parent"))?.status).toBe("no-answer");
+      expect(captured.some((call) => call.url.includes("example.signalwire.com") && call.body.includes("Twiml"))).toBe(
+        true,
+      );
+      expect(captured.some((call) => call.body.includes("Record"))).toBe(true);
     } finally {
       globalThis.fetch = original;
     }

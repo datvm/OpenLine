@@ -1,5 +1,5 @@
-import { getClientByIdentity, touchClient, nowIso } from "./db";
-import { fromEnv, type ProviderId } from "./telephony";
+import { getClientByIdentity, setClientFabricAddress, touchClient, nowIso } from "./db";
+import { fromEnv, isFabricAddress, type ProviderId } from "./telephony";
 
 export async function issueVoiceToken(
   env: Env,
@@ -25,6 +25,9 @@ export async function issueVoiceToken(
   }
 
   await touchClient(env.DB, client.identity, nowIso());
+  if (issued.fabricAddress && isFabricAddress(issued.fabricAddress)) {
+    await setClientFabricAddress(env.DB, client.identity, issued.fabricAddress);
+  }
 
   return {
     token: issued.token,

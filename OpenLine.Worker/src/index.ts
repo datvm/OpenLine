@@ -52,7 +52,7 @@ import {
   type UserRow,
 } from "./db";
 import { ensureNumbers, requireOutboundFrom } from "./numbers";
-import { fabricSubscriberAddress, fromEnv, prefixFromPath, providerForPrefix, providerIdOf } from "./telephony";
+import { fromEnv, isFabricAddress, prefixFromPath, providerForPrefix, providerIdOf } from "./telephony";
 import {
   handleDialComplete,
   handleIncomingSms,
@@ -200,29 +200,26 @@ async function handleTelephony(
     return new Response("Forbidden", { status: 403 });
   }
 
-  const query = Object.fromEntries(new URL(request.url).searchParams);
-  const merged = { ...query, ...params };
-
   const rest = path.slice(prefix.length);
   switch (rest) {
     case "/voice/incoming":
-      return handleIncomingVoice(request, env, ctx, merged);
+      return handleIncomingVoice(request, env, ctx, params);
     case "/voice/dial-complete":
-      return handleDialComplete(request, env, merged);
+      return handleDialComplete(request, env, params);
     case "/voice/status":
-      return handleVoiceStatus(env, ctx, merged);
+      return handleVoiceStatus(request, env, ctx, params);
     case "/voice/relay-action":
-      return handleRelayAction(env, ctx, merged);
+      return handleRelayAction(env, ctx, params);
     case "/voice/recording":
-      return handleRecording(request, env, ctx, merged);
+      return handleRecording(request, env, ctx, params);
     case "/voice/outbound":
-      return handleOutboundVoice(request, env, merged);
+      return handleOutboundVoice(request, env, params);
     case "/voice/join-device":
       return handleJoinDevice(request, env);
     case "/sms/incoming":
-      return handleIncomingSms(env, ctx, merged);
+      return handleIncomingSms(env, ctx, params);
     case "/sms/status":
-      return handleSmsStatus(env, merged);
+      return handleSmsStatus(env, params);
     default:
       return new Response("Not Found", { status: 404 });
   }
@@ -579,9 +576,17 @@ async function handleApi(
       const tel = fromEnv(env);
       const origin = tel.publicOrigin(request);
       const identity = actor.client.identity;
+      const fabricTo = actor.client.fabric_address?.trim() ?? "";
+      if (!isFabricAddress(fabricTo)) {
+        return json(
+          request,
+          { error: "This device has no Fabric address yet. Open the web client so it can register." },
+          409,
+        );
+      }
       const outboundUrl = `${origin}${tel.webhookPrefix}/voice/outbound?Dest=${encodeURIComponent(to)}&Identity=${encodeURIComponent(identity)}`;
       const created = await tel.createCall({
-        To: fabricSubscriberAddress(identity),
+        To: fabricTo,
         From: from.from,
         Url: outboundUrl,
         Method: "POST",

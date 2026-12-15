@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { listConversations, listMessages, listNumbers } from "../src/db";
+import { listConversations, listMessages, listNumbers, setClientFabricAddress } from "../src/db";
 import worker from "../src/index";
 import { handleIncomingSms, handleIncomingVoice } from "../src/twilio";
 import { createMemoryD1 } from "./d1";
@@ -217,6 +217,8 @@ describe("household numbers", () => {
     const created = await worker.fetch(jsonRequest("/api/clients", "POST", { label: "Web" }), env, ctx);
     expect(created.status).toBe(201);
     const client = (await created.json()) as { identity: string };
+    const fabricTo = `/private/${client.identity.toLowerCase()}`;
+    await setClientFabricAddress(db, client.identity, fabricTo);
     const place = await worker.fetch(
       jsonRequest(
         "/api/calls/place",
@@ -231,7 +233,7 @@ describe("household numbers", () => {
     const callCreate = fetches.find((call) => call.url.endsWith("/Calls.json"));
     expect(callCreate?.url).toContain("example.signalwire.com");
     const form = new URLSearchParams(callCreate?.body ?? "");
-    expect(form.get("To")).toBe(`/private/${client.identity.toLowerCase()}`);
+    expect(form.get("To")).toBe(fabricTo);
     expect(form.get("From")).toBe("+15555550199");
     const outboundUrl = new URL(form.get("Url") ?? "");
     expect(outboundUrl.pathname).toBe("/signalwire/voice/outbound");

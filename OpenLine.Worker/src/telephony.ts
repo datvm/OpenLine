@@ -11,7 +11,7 @@ export type ProviderId = "twilio" | "signalwire";
 export type WebhookPrefix = "/twilio" | "/signalwire";
 
 export type VoiceTokenResult =
-  | { token: string; ttlSec: number; provider: ProviderId }
+  | { token: string; ttlSec: number; provider: ProviderId; fabricAddress?: string | null }
   | { error: string; status: number };
 
 export type CreateCallResult = { ok: true; sid: string } | { ok: false };
@@ -58,10 +58,32 @@ export function prefixToProviderId(prefix: WebhookPrefix): ProviderId {
   return prefix === "/signalwire" ? "signalwire" : "twilio";
 }
 
-/** Fabric subscriber alias for a SAT keyed to `clients.identity`. */
+export function isFabricAddress(value: string | null | undefined): value is string {
+  return Boolean(value && /^\/(private|public)\/[a-z0-9_-]+$/i.test(value.trim()));
+}
+
+/** Last-resort alias. Prefer the address returned by Fabric after SAT mint. */
 export function fabricSubscriberAddress(identity: string): string {
   const slug = identity.trim().toLowerCase().replace(/[^a-z0-9_-]/g, "");
   return `/private/${slug}`;
+}
+
+export function pickFabricAddress(
+  addresses: Array<{ canonical_uri?: string | null; name?: string | null }>,
+): string | null {
+  const uris = addresses
+    .map((row) => (row.canonical_uri ?? "").trim())
+    .filter((uri) => uri.startsWith("/"));
+  const priv = uris.find((uri) => uri.toLowerCase().startsWith("/private/"));
+  if (priv && isFabricAddress(priv)) {
+    return priv;
+  }
+  const first = uris.find((uri) => isFabricAddress(uri));
+  if (first) {
+    return first;
+  }
+  const name = addresses[0]?.name?.trim().toLowerCase().replace(/[^a-z0-9_-]/g, "");
+  return name ? `/private/${name}` : null;
 }
 
 export function conferenceRoomName(callSid: string): string {
@@ -195,6 +217,31 @@ function asErrorCode(value: unknown): string | null {
     return value.trim().slice(0, 32);
   }
   return null;
+}
+
+async function fetchSubscriberAddress(
+  space: string,
+  basic: string | null,
+  subscriberId: string,
+): Promise<string | null> {
+  if (!basic || !space || !subscriberId) {
+    return null;
+  }
+  try {
+    const response = await fetch(
+      `https://${space}.signalwire.com/api/fabric/resources/subscribers/${encodeURIComponent(subscriberId)}/addresses`,
+      { headers: { Authorization: `Basic ${basic}` } },
+    );
+    if (!response.ok) {
+      return null;
+    }
+    const payload = (await response.json()) as {
+      data?: Array<{ canonical_uri?: string | null; name?: string | null }>;
+    };
+    return pickFabricAddress(payload.data ?? []);
+  } catch {
+    return null;
+  }
 }
 
 async function restCreateCall(
@@ -553,14 +600,14 @@ export function signalwireProvider(env: Env): TelephonyProvider {
             "Content-Type": "application/json",
           },
           body: JSON.stringify({
-            reference: identity.trim().toLowerCase(),
+            reference: `${identity.trim().toLowerCase()}@openline.invalid`,
             expire_at: Math.floor(Date.now() / 1000) + TOKEN_TTL_SEC,
           }),
         });
       } catch {
         return { error: "Could not reach SignalWire", status: 502 };
       }
-      let payload: { token?: string; error?: string; message?: string } = {};
+      let payload: { token?: string; subscriber_id?: string; error?: string; message?: string } = {};
       try {
         payload = (await response.json()) as typeof payload;
       } catch {
@@ -572,7 +619,15 @@ export function signalwireProvider(env: Env): TelephonyProvider {
           status: response.ok ? 503 : response.status >= 500 ? 502 : 503,
         };
       }
-      return { token: payload.token, ttlSec: TOKEN_TTL_SEC, provider: "signalwire" };
+      const fabricAddress = payload.subscriber_id
+        ? await fetchSubscriberAddress(space, basic, payload.subscriber_id)
+        : null;
+      return {
+        token: payload.token,
+        ttlSec: TOKEN_TTL_SEC,
+        provider: "signalwire",
+        fabricAddress,
+      };
     },
     dialDeviceTwiml(origin, identity, parentCallSid, holdMusicUrl) {
       void identity;

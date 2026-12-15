@@ -222,7 +222,7 @@ Ring timeout is a `ctx.waitUntil` task (`scheduler.wait`, chunked at 30s so the 
 **Answer** is the only Dial. `POST /api/calls/:sid/answer` with `X-OpenLine-Client` claims `ringing` → `in-progress` for that identity (0 rows → 409, **no** REST update). On success:
 
 - **Twilio:** the Worker updates the parent Call with `<Dial>` of **that one** Client (`answerOnBridge`, `timeout=20`, `action=dial-complete`, Client `statusCallback`, `<Parameter name="parentCallSid"/>`). The browser arms auto-accept for the next Twilio incoming (or `accept()`s if it is already present).
-- **SignalWire:** cXML `<Dial>` has no Client noun, and Fabric SAT is not Verto. The Worker REST-creates a call to `/private/{identity}` whose Voice URL is `/signalwire/voice/join-device`, then redirects the PSTN parent into the same named `<Conference>`. The web client must be SAT-registered so it can answer that Fabric invite.
+- **SignalWire:** cXML `<Dial>` has no Client noun, and Fabric SAT is not Verto. On SAT mint the Worker looks up the subscriber's Fabric `canonical_uri` and stores it on `clients.fabric_address`. Answer REST-creates a call to that address whose Voice URL is `/signalwire/voice/join-device`, then redirects the PSTN parent into the same named `<Conference>`. The device-leg status callback is tagged `?parent=` so a 20s no-answer sends the parent to voicemail. **Merge gate:** confirm against a live Space that SAT `reference` creates a subscriber whose listed address is the one stored on the client, and that Answer + a missed device actually hits Record.
 
 If that Dial never connects, the action hangs up the parent. Hangup, park timeout, and recording fetch use the **provider stored on the call row** (and the webhook path prefix), not live `TELEPHONY_PROVIDER`, so an in-flight Twilio SID still talks to Twilio after cutover. Recording URLs are allowlisted (`api.twilio.com` / `recordings.twilio.com`, or `{space}.signalwire.com`).
 
@@ -359,7 +359,7 @@ Confirm `observability.enabled` and `observability.traces.enabled` remain `true`
 | POST | `/api/sms` | `{ to, body, from? }` via the active provider. Omit `from` → default household line. Unknown `from` is 400. Always stores a row. Immediate failure is `deliveryStatus: failed` (HTTP 201) with `errorMessage`. Success stores the provider status and requests `{prefix}/sms/status` |
 | GET | `/api/calls` | Recent first, limit 100 |
 | POST | `/api/calls/outbound` | Removed (410). Do not insert client-supplied CallSids. |
-| POST | `/api/calls/place` | SignalWire only: `{ to, from? }`. REST-creates a Compatibility call to `/private/{identity}` whose Url is `/signalwire/voice/outbound?Dest=&Identity=`. 409 on Twilio. |
+| POST | `/api/calls/place` | SignalWire only: `{ to, from? }`. REST-creates a Compatibility call to the stored `clients.fabric_address` whose Url is `/signalwire/voice/outbound?Dest=&Identity=` (query only). 409 on Twilio or if the device has not registered a Fabric address. |
 | GET | `/api/voice/token` | Header `X-OpenLine-Client: <identity>` or `?identity=`. Returns `{ token, identity, ttlSec, provider }`. Twilio JWT VoiceGrant or SignalWire Fabric SAT keyed to `clients.identity` |
 | GET | `/api/voicemails` | Includes `fromE164` and `listenedAt` (null until played) |
 | GET | `/api/voicemails/:id/audio` | Streams from R2 |

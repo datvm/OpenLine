@@ -31,6 +31,7 @@ export type ClientRow = {
   last_seen: string | null;
   revoked_at: string | null;
   voice_active_at: string | null;
+  fabric_address?: string | null;
 };
 
 export type ConversationRow = {
@@ -521,6 +522,17 @@ export async function touchClient(db: D1Database, identity: string, lastSeen: st
   await db
     .prepare(`UPDATE clients SET last_seen = ? WHERE identity = ? AND revoked_at IS NULL`)
     .bind(lastSeen, identity)
+    .run();
+}
+
+export async function setClientFabricAddress(
+  db: D1Database,
+  identity: string,
+  fabricAddress: string | null,
+): Promise<void> {
+  await db
+    .prepare(`UPDATE clients SET fabric_address = ? WHERE identity = ?`)
+    .bind(fabricAddress, identity)
     .run();
 }
 
