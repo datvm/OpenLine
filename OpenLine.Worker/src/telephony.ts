@@ -1,11 +1,11 @@
 import twilio from "twilio";
 import { conversationRelayTwimlXml } from "./bot-twiml";
-import { normalizeDeliveryStatus, type MessageDeliveryStatus } from "./db";
+import { isE164, normalizeDeliveryStatus, type MessageDeliveryStatus } from "./db";
 import { xmlEscape } from "./xml";
 
 export type SmsSendResult =
   | { ok: true; sid: string; status: MessageDeliveryStatus }
-  | { ok: false; error: string; code: string | null };
+  | { ok: false; error: string; code: string | null; status: number };
 
 export type ProviderId = "twilio" | "signalwire";
 export type WebhookPrefix = "/twilio" | "/signalwire";
@@ -14,7 +14,15 @@ export type VoiceTokenResult =
   | { token: string; ttlSec: number; provider: ProviderId; fabricAddress?: string | null }
   | { error: string; status: number };
 
-export type CreateCallResult = { ok: true; sid: string } | { ok: false };
+export type CreateCallResult =
+  | { ok: true; sid: string }
+  | { ok: false; error: string; code: string | null; status: number };
+
+export type IncomingNumber = { e164: string; label: string | null; sid: string | null };
+
+export type ListNumbersResult =
+  | { ok: true; numbers: IncomingNumber[] }
+  | { ok: false; error: string; code: string | null; status: number };
 
 export type TelephonyProvider = {
   id: ProviderId;
@@ -32,6 +40,7 @@ export type TelephonyProvider = {
   updateCall(callSid: string, fields: Record<string, string>): Promise<boolean>;
   hangupCall(callSid: string): Promise<boolean>;
   sendSms(to: string, body: string, from: string, statusCallbackUrl: string): Promise<SmsSendResult>;
+  listIncomingNumbers(): Promise<ListNumbersResult>;
   fetchRecording(recordingUrl: string): Promise<Response | null>;
 };
 
@@ -248,6 +257,54 @@ function asErrorCode(value: unknown): string | null {
   return null;
 }
 
+type ProviderErrorBody = {
+  sid?: string;
+  status?: string | number;
+  message?: string;
+  error?: string;
+  error_message?: string;
+  error_code?: unknown;
+  code?: unknown;
+  more_info?: string;
+};
+
+function httpStatusFromProvider(status: number): number {
+  if (status === 401 || status === 403) {
+    return status;
+  }
+  if (status >= 400 && status < 500) {
+    return status;
+  }
+  if (status >= 500) {
+    return 502;
+  }
+  return 502;
+}
+
+function providerFailure(
+  status: number,
+  payload: ProviderErrorBody,
+  fallback: string,
+): { error: string; code: string | null; status: number } {
+  const detail =
+    clipError(payload.error_message || payload.message || payload.error) ??
+    (status ? `${fallback} (${status})` : fallback);
+  const code = asErrorCode(payload.error_code ?? payload.code);
+  const more = clipError(payload.more_info);
+  return {
+    error: more && !detail.includes(more) ? `${detail} ${more}` : detail,
+    code,
+    status: httpStatusFromProvider(status) || 502,
+  };
+}
+
+function missingFieldsError(label: string, missing: string[], action: string): string {
+  if (missing.length === 0) {
+    return `${label} is not configured. ${action}`;
+  }
+  return `${label} is not configured. Missing: ${missing.join(", ")}. ${action}`;
+}
+
 async function fetchJson(
   url: string,
   init: RequestInit,
@@ -406,37 +463,116 @@ async function restCreateCall(
   basic: string | null,
   fields: Record<string, string>,
   label: string,
+  missingCredentials: string,
 ): Promise<CreateCallResult> {
   if (!restUrl || !basic) {
     console.error(JSON.stringify({ message: `${label} call create missing credentials` }));
-    return { ok: false };
+    return { ok: false, error: missingCredentials, code: null, status: 503 };
   }
-  const response = await fetch(`${restUrl}/Calls.json`, {
-    method: "POST",
-    headers: {
-      Authorization: `Basic ${basic}`,
-      "Content-Type": "application/x-www-form-urlencoded",
-    },
-    body: new URLSearchParams(fields),
-  });
-  let payload: { sid?: string } = {};
+  let response: Response;
   try {
-    payload = (await response.json()) as { sid?: string };
+    response = await fetch(`${restUrl}/Calls.json`, {
+      method: "POST",
+      headers: {
+        Authorization: `Basic ${basic}`,
+        "Content-Type": "application/x-www-form-urlencoded",
+      },
+      body: new URLSearchParams(fields),
+    });
+  } catch {
+    return { ok: false, error: `Could not reach ${label}.`, code: null, status: 502 };
+  }
+  let payload: ProviderErrorBody = {};
+  try {
+    payload = (await response.json()) as ProviderErrorBody;
   } catch {
     payload = {};
   }
   if (!response.ok || !payload.sid) {
-    const text = typeof payload.sid === "string" ? "" : JSON.stringify(payload).slice(0, 500);
+    const failure = providerFailure(response.status, payload, `Could not place the ${label} call.`);
     console.error(
       JSON.stringify({
         message: `${label} call create failed`,
         status: response.status,
-        body: text,
+        body: failure.error,
       }),
     );
-    return { ok: false };
+    return { ok: false, ...failure };
   }
   return { ok: true, sid: payload.sid };
+}
+
+function nextIncomingNumbersUrl(restUrl: string, nextPageUri: string | null | undefined): string | null {
+  const uri = (nextPageUri ?? "").trim();
+  if (!uri) {
+    return null;
+  }
+  if (uri.startsWith("http://") || uri.startsWith("https://")) {
+    return uri;
+  }
+  try {
+    const origin = new URL(restUrl).origin;
+    return uri.startsWith("/") ? `${origin}${uri}` : `${origin}/${uri}`;
+  } catch {
+    return null;
+  }
+}
+
+function incomingNumberFromRow(row: {
+  phone_number?: string | null;
+  friendly_name?: string | null;
+  sid?: string | null;
+}): IncomingNumber | null {
+  const e164 = (row.phone_number ?? "").trim();
+  if (!isE164(e164)) {
+    return null;
+  }
+  const friendly = (row.friendly_name ?? "").trim();
+  const label = friendly && friendly !== e164 ? friendly.slice(0, 80) : null;
+  const sid = (row.sid ?? "").trim() || null;
+  return { e164, label, sid };
+}
+
+async function restListIncomingNumbers(
+  restUrl: string | null,
+  basic: string | null,
+  label: string,
+  missingCredentials: string,
+): Promise<ListNumbersResult> {
+  if (!restUrl || !basic) {
+    return { ok: false, error: missingCredentials, code: null, status: 503 };
+  }
+  const found = new Map<string, IncomingNumber>();
+  let url: string | null = `${restUrl}/IncomingPhoneNumbers.json?PageSize=50`;
+  for (let page = 0; page < 5 && url; page += 1) {
+    let response: Response;
+    try {
+      response = await fetch(url, { headers: { Authorization: `Basic ${basic}` } });
+    } catch {
+      return { ok: false, error: `Could not reach ${label} to list phone numbers.`, code: null, status: 502 };
+    }
+    let payload: ProviderErrorBody & {
+      incoming_phone_numbers?: Array<{ phone_number?: string; friendly_name?: string; sid?: string }>;
+      next_page_uri?: string | null;
+    } = {};
+    try {
+      payload = (await response.json()) as typeof payload;
+    } catch {
+      payload = {};
+    }
+    if (!response.ok) {
+      const failure = providerFailure(response.status, payload, `${label} could not list phone numbers.`);
+      return { ok: false, ...failure };
+    }
+    for (const row of payload.incoming_phone_numbers ?? []) {
+      const parsed = incomingNumberFromRow(row);
+      if (parsed) {
+        found.set(parsed.e164, parsed);
+      }
+    }
+    url = nextIncomingNumbersUrl(restUrl, payload.next_page_uri);
+  }
+  return { ok: true, numbers: [...found.values()] };
 }
 
 async function restUpdateCall(
@@ -491,9 +627,13 @@ async function sendCompatibilitySms(
   body: string,
   statusCallbackUrl: string,
   label: string,
+  missingCredentials: string,
 ): Promise<SmsSendResult> {
-  if (!restUrl || !basic || !from) {
-    return { ok: false, error: `${label} SMS is not configured`, code: null };
+  if (!restUrl || !basic) {
+    return { ok: false, error: missingCredentials, code: null, status: 503 };
+  }
+  if (!from) {
+    return { ok: false, error: "No From number is configured.", code: null, status: 400 };
   }
   const form = new URLSearchParams({ To: to, From: from, Body: body });
   if (statusCallbackUrl) {
@@ -510,25 +650,22 @@ async function sendCompatibilitySms(
       body: form,
     });
   } catch {
-    return { ok: false, error: `Could not reach ${label}`, code: null };
+    return { ok: false, error: `Could not reach ${label}.`, code: null, status: 502 };
   }
-  let payload: { sid?: string; status?: string; message?: string; error_message?: string; error_code?: unknown } = {};
+  let payload: ProviderErrorBody = {};
   try {
-    payload = (await response.json()) as typeof payload;
+    payload = (await response.json()) as ProviderErrorBody;
   } catch {
     payload = {};
   }
   if (!response.ok || !payload.sid) {
-    return {
-      ok: false,
-      error: clipError(payload.error_message || payload.message) ?? `${label} SMS failed (${response.status})`,
-      code: asErrorCode(payload.error_code),
-    };
+    const failure = providerFailure(response.status, payload, `${label} SMS failed.`);
+    return { ok: false, ...failure };
   }
   return {
     ok: true,
     sid: payload.sid,
-    status: normalizeDeliveryStatus(payload.status) ?? "queued",
+    status: normalizeDeliveryStatus(typeof payload.status === "string" ? payload.status : undefined) ?? "queued",
   };
 }
 
@@ -650,8 +787,16 @@ export function twilioProvider(env: Env): TelephonyProvider {
       const apiKey = env.TWILIO_API_KEY?.trim() ?? "";
       const apiSecret = env.TWILIO_API_SECRET?.trim() ?? "";
       const twimlAppSid = env.TWILIO_TWIML_APP_SID?.trim() ?? "";
-      if (!accountSid || !apiKey || !apiSecret || !twimlAppSid) {
-        return { error: "Voice token is not configured", status: 503 };
+      const missing: string[] = [];
+      if (!accountSid) missing.push("Account SID");
+      if (!apiKey) missing.push("API key SID");
+      if (!apiSecret) missing.push("API secret");
+      if (!twimlAppSid) missing.push("TwiML App SID");
+      if (missing.length > 0) {
+        return {
+          error: missingFieldsError("Twilio voice", missing, "Save them in Admin Config, Provider."),
+          status: 503,
+        };
       }
       const AccessToken = twilio.jwt.AccessToken;
       const pushCredentialSid = env.TWILIO_PUSH_CREDENTIAL_SID?.trim();
@@ -674,14 +819,46 @@ export function twilioProvider(env: Env): TelephonyProvider {
       return conversationRelayTwimlXml(origin, callSid, greeting);
     },
     createCall(fields) {
-      return restCreateCall(restUrl, basic, fields, "twilio");
+      const missing: string[] = [];
+      if (!accountSid) missing.push("Account SID");
+      if (!authToken) missing.push("Auth token");
+      return restCreateCall(
+        restUrl,
+        basic,
+        fields,
+        "Twilio",
+        missingFieldsError("Twilio", missing, "Save them in Admin Config, Provider."),
+      );
     },
     updateCall,
     hangupCall(callSid) {
       return hangupViaRest(updateCall, callSid);
     },
     sendSms(to, body, from, statusCallbackUrl) {
-      return sendCompatibilitySms(restUrl, basic, from, to, body, statusCallbackUrl, "Twilio");
+      const missing: string[] = [];
+      if (!accountSid) missing.push("Account SID");
+      if (!authToken) missing.push("Auth token");
+      return sendCompatibilitySms(
+        restUrl,
+        basic,
+        from,
+        to,
+        body,
+        statusCallbackUrl,
+        "Twilio",
+        missingFieldsError("Twilio SMS", missing, "Save them in Admin Config, Provider."),
+      );
+    },
+    listIncomingNumbers() {
+      const missing: string[] = [];
+      if (!accountSid) missing.push("Account SID");
+      if (!authToken) missing.push("Auth token");
+      return restListIncomingNumbers(
+        restUrl,
+        basic,
+        "Twilio",
+        missingFieldsError("Twilio", missing, "Save credentials first, then load numbers."),
+      );
     },
     fetchRecording(recordingUrl) {
       return fetchRecordingMedia(
@@ -745,8 +922,15 @@ export function signalwireProvider(env: Env): TelephonyProvider {
       return basic;
     },
     async issueVoiceToken(identity) {
-      if (!space || !projectId || !apiToken) {
-        return { error: "Voice token is not configured", status: 503 };
+      const missing: string[] = [];
+      if (!space) missing.push("Space");
+      if (!projectId) missing.push("Project ID");
+      if (!apiToken) missing.push("API token");
+      if (missing.length > 0) {
+        return {
+          error: missingFieldsError("SignalWire voice", missing, "Save them in Admin Config, Provider."),
+          status: 503,
+        };
       }
       let response: Response;
       try {
@@ -771,9 +955,14 @@ export function signalwireProvider(env: Env): TelephonyProvider {
         payload = {};
       }
       if (!response.ok || !payload.token) {
+        const failure = providerFailure(
+          response.status,
+          payload,
+          "SignalWire could not issue a voice token.",
+        );
         return {
-          error: clipError(payload.error || payload.message) ?? "Voice token is not configured",
-          status: response.ok ? 503 : response.status >= 500 ? 502 : 503,
+          error: failure.error,
+          status: response.ok ? 503 : failure.status,
         };
       }
       const reference = fabricSubscriberReference(identity);
@@ -810,14 +999,49 @@ export function signalwireProvider(env: Env): TelephonyProvider {
       return null;
     },
     createCall(fields) {
-      return restCreateCall(restUrl, basic, fields, "signalwire");
+      const missing: string[] = [];
+      if (!space) missing.push("Space");
+      if (!projectId) missing.push("Project ID");
+      if (!apiToken) missing.push("API token");
+      return restCreateCall(
+        restUrl,
+        basic,
+        fields,
+        "SignalWire",
+        missingFieldsError("SignalWire", missing, "Save them in Admin Config, Provider."),
+      );
     },
     updateCall,
     hangupCall(callSid) {
       return hangupViaRest(updateCall, callSid);
     },
     sendSms(to, body, from, statusCallbackUrl) {
-      return sendCompatibilitySms(restUrl, basic, from, to, body, statusCallbackUrl, "SignalWire");
+      const missing: string[] = [];
+      if (!space) missing.push("Space");
+      if (!projectId) missing.push("Project ID");
+      if (!apiToken) missing.push("API token");
+      return sendCompatibilitySms(
+        restUrl,
+        basic,
+        from,
+        to,
+        body,
+        statusCallbackUrl,
+        "SignalWire",
+        missingFieldsError("SignalWire SMS", missing, "Save them in Admin Config, Provider."),
+      );
+    },
+    listIncomingNumbers() {
+      const missing: string[] = [];
+      if (!space) missing.push("Space");
+      if (!projectId) missing.push("Project ID");
+      if (!apiToken) missing.push("API token");
+      return restListIncomingNumbers(
+        restUrl,
+        basic,
+        "SignalWire",
+        missingFieldsError("SignalWire", missing, "Save credentials first, then load numbers."),
+      );
     },
     fetchRecording(recordingUrl) {
       return fetchRecordingMedia(

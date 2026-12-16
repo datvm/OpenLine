@@ -45,6 +45,9 @@ public sealed class OperatorConfigDto
 
     public string Source(string key) =>
         Sources is not null && Sources.TryGetValue(key, out var source) ? source : "unset";
+
+    public bool Flag(string key) =>
+        Fields is not null && Fields.TryGetValue(key, out var value) && value.ValueKind == JsonValueKind.True;
 }
 
 public sealed record NumberDto(string E164, string? Label, bool IsDefault);
@@ -53,6 +56,12 @@ public sealed record NumbersResponse(
     string? Provider,
     string? DefaultE164,
     IReadOnlyList<NumberDto>? Numbers);
+
+public sealed record ProviderNumberDto(string E164, string? Label, string? Sid);
+
+public sealed record ProviderNumbersResponse(
+    string? Provider,
+    IReadOnlyList<ProviderNumberDto>? Numbers);
 
 public sealed record SaveNumbersRequest(IReadOnlyList<NumberDto> Numbers);
 

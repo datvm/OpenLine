@@ -183,11 +183,23 @@ public sealed class AppState : IAsyncDisposable
     public async Task EnsureVoiceRegisteredAsync()
     {
         ActionError = null;
+        Voice.ClearError();
         if (!Voice.IsInitialized)
         {
-            ActionError = "Voice is not ready.";
-            Notify();
-            return;
+            if (!string.IsNullOrEmpty(ClientIdentity))
+            {
+                var token = await _api.GetVoiceTokenAsync(ClientIdentity);
+                if (token is not null && !string.IsNullOrEmpty(token.Token))
+                    await Voice.InitAsync(token.Token, token.Identity ?? ClientIdentity, token.Provider ?? Provider);
+            }
+
+            if (!Voice.IsInitialized)
+            {
+                ActionError = _api.LastError
+                    ?? "Voice is not ready. Open Settings, Admin Config, Provider and save the active carrier’s credentials.";
+                Notify();
+                return;
+            }
         }
 
         try
@@ -484,7 +496,7 @@ public sealed class AppState : IAsyncDisposable
         var saved = await _api.SaveNumbersAsync(numbers);
         if (saved?.Numbers is null)
         {
-            ActionError = "Could not save household numbers.";
+            ActionError = _api.LastError ?? "Could not save household numbers.";
             Notify();
             return null;
         }
@@ -496,30 +508,51 @@ public sealed class AppState : IAsyncDisposable
 
     public async Task ConnectAsync(string e164)
     {
-        await EnsureVoiceRegisteredAsync();
-        if (!Voice.IsRegistered)
-            return;
-
-        if (string.Equals(Provider, "signalwire", StringComparison.OrdinalIgnoreCase))
+        ActionError = null;
+        Voice.ClearError();
+        if (Numbers.Count == 0)
         {
-            await Voice.ArmAutoAcceptAsync();
-            var placed = await _api.PlaceOutboundCallAsync(e164, SelectedFrom);
-            if (!string.IsNullOrEmpty(SelectedFrom))
-                await _store.SetFromAsync(SelectedFrom);
-            if (placed?.Call is not null)
-            {
-                MergeCalls([placed.Call]);
-                return;
-            }
-            await Voice.DisarmAutoAcceptAsync();
-            ActionError = "Could not place the call.";
+            ActionError = "No From number is configured. Open Settings, Admin Config, Provider, save credentials, and load numbers from your carrier.";
             Notify();
             return;
         }
 
-        await Voice.ConnectAsync(e164, SelectedFrom);
-        if (!string.IsNullOrEmpty(SelectedFrom))
-            await _store.SetFromAsync(SelectedFrom);
+        try
+        {
+            await EnsureVoiceRegisteredAsync();
+            if (!Voice.IsRegistered)
+            {
+                ActionError ??= Voice.LastError ?? _api.LastError ?? "Voice is not ready.";
+                Notify();
+                return;
+            }
+
+            if (string.Equals(Provider, "signalwire", StringComparison.OrdinalIgnoreCase))
+            {
+                await Voice.ArmAutoAcceptAsync();
+                var placed = await _api.PlaceOutboundCallAsync(e164, SelectedFrom);
+                if (!string.IsNullOrEmpty(SelectedFrom))
+                    await _store.SetFromAsync(SelectedFrom);
+                if (placed?.Call is not null)
+                {
+                    MergeCalls([placed.Call]);
+                    return;
+                }
+                await Voice.DisarmAutoAcceptAsync();
+                ActionError = _api.LastError ?? "Could not place the call.";
+                Notify();
+                return;
+            }
+
+            await Voice.ConnectAsync(e164, SelectedFrom);
+            if (!string.IsNullOrEmpty(SelectedFrom))
+                await _store.SetFromAsync(SelectedFrom);
+        }
+        catch (Exception ex)
+        {
+            ActionError = string.IsNullOrWhiteSpace(ex.Message) ? "Could not place the call." : ex.Message;
+            Notify();
+        }
     }
 
     public async Task<MessageDto?> SendSmsAsync(string to, string body)
@@ -528,9 +561,17 @@ public sealed class AppState : IAsyncDisposable
         var message = await _api.SendSmsAsync(to, body, SelectedFrom);
         if (message is null)
         {
-            ActionError = "Could not send message.";
+            ActionError = _api.LastError ?? "Could not send message.";
             Notify();
             return null;
+        }
+
+        var delivery = (message.DeliveryStatus ?? "").ToLowerInvariant();
+        if (delivery is "undelivered" or "failed")
+        {
+            ActionError = string.IsNullOrWhiteSpace(message.ErrorMessage)
+                ? "The message was not sent."
+                : message.ErrorMessage;
         }
 
         MergeMessages([message]);
@@ -597,7 +638,7 @@ public sealed class AppState : IAsyncDisposable
         var updated = await _api.UpdateMeAsync(request);
         if (updated is null)
         {
-            ActionError = "Could not save settings.";
+            ActionError = _api.LastError ?? "Could not save settings.";
             Notify();
             return;
         }
@@ -632,6 +673,21 @@ public sealed class AppState : IAsyncDisposable
 
         Operator = await _api.GetOperatorAsync();
         Notify();
+    }
+
+    public async Task<ProviderNumbersResponse?> LoadProviderNumbersAsync()
+    {
+        ActionError = null;
+        var listed = await _api.GetProviderNumbersAsync();
+        if (listed?.Numbers is null)
+        {
+            ActionError = _api.LastError ?? "Could not list phone numbers from the carrier.";
+            Notify();
+            return null;
+        }
+
+        Notify();
+        return listed;
     }
 
     public async Task<HouseholdUserDto?> SetHouseholdRoleAsync(string email, string role)

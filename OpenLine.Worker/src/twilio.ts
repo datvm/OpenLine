@@ -231,26 +231,28 @@ export async function replaceCallTwiml(env: Env, callSid: string, twimlXml: stri
   return (await telForCallSid(env, callSid)).updateCall(callSid, { Twiml: twimlXml });
 }
 
+export type RedirectDialResult = { ok: true } | { ok: false; error: string };
+
 export async function redirectCallToDialClient(
   env: Env,
   callSid: string,
   origin: string,
   identity: string,
-): Promise<boolean> {
+): Promise<RedirectDialResult> {
   const call = await getCallByTwilioSid(env.DB, callSid);
   const tel = providerForId(env, call?.provider);
   if (tel.id === "signalwire") {
     const from =
       call?.to_e164 && isE164(call.to_e164) ? call.to_e164 : await resolveDefaultFrom(env);
     if (!from || !isE164(from)) {
-      return false;
+      return { ok: false, error: "No From number is configured for this call." };
     }
     const room = conferenceRoomName(callSid);
     const holdMusicUrl = await getHoldMusicUrl(env.DB);
     const client = await getClientByIdentity(env.DB, identity);
     const fabricTo = client?.fabric_address?.trim() ?? "";
     if (!isFabricAddress(fabricTo)) {
-      return false;
+      return { ok: false, error: "This device has no Fabric address yet. Open the web client so it can register." };
     }
     const joinUrl = `${origin}${tel.webhookPrefix}/voice/join-device?room=${encodeURIComponent(room)}`;
     const created = await tel.createCall({
@@ -263,15 +265,21 @@ export async function redirectCallToDialClient(
       Timeout: String(ANSWER_DIAL_TIMEOUT_SEC),
     });
     if (!created.ok) {
-      return false;
+      return { ok: false, error: created.error };
     }
-    return tel.updateCall(callSid, {
+    const updated = await tel.updateCall(callSid, {
       Twiml: dialConferenceTwimlXml(origin, room, tel.webhookPrefix, holdMusicUrl, ANSWER_DIAL_TIMEOUT_SEC, false),
     });
+    return updated
+      ? { ok: true }
+      : { ok: false, error: "SignalWire accepted the device call but could not join the parent call." };
   }
-  return tel.updateCall(callSid, {
+  const updated = await tel.updateCall(callSid, {
     Twiml: tel.dialDeviceTwiml(origin, identity, callSid),
   });
+  return updated
+    ? { ok: true }
+    : { ok: false, error: "The carrier could not connect this device to the call." };
 }
 
 export async function handleJoinDevice(request: Request, env: Env): Promise<Response> {

@@ -228,14 +228,14 @@ async function connectClient(
   now: string,
 ): Promise<CallActionBody> {
   const dialed = await redirectCallToDialClient(env, call.twilio_call_sid, originOf(request, env), actor.identity);
-  if (!dialed) {
+  if (!dialed.ok) {
     const endedAt = nowIso();
     await transitionCall(env.DB, call.twilio_call_sid, ["in-progress"], "completed", {
       updatedAt: endedAt,
       endedAt,
     });
     await hangupTwilioCall(env, call.twilio_call_sid);
-    return { status: 502, body: { error: "Could not connect the call." } };
+    return { status: 502, body: { error: dialed.error } };
   }
 
   const updated = await getCallByTwilioSid(env.DB, call.twilio_call_sid);
@@ -325,7 +325,7 @@ export async function handCallToBot(
       endedAt,
     });
     await hangupTwilioCall(env, call.twilio_call_sid);
-    return { status: 502, body: { error: "Could not start the assistant." } };
+    return { status: 502, body: { error: "The carrier could not start the assistant on this call." } };
   }
 
   const updated = await getCallByTwilioSid(env.DB, sid);

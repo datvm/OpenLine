@@ -229,6 +229,37 @@ label.check input {
     border-bottom-color: var(--accent);
 }
 
+.page-tabs {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.15rem;
+    margin: 0 0 1rem;
+    border-bottom: 1px solid var(--line);
+}
+
+.page-tabs button {
+    appearance: none;
+    font: inherit;
+    font-weight: 600;
+    font-size: 0.92rem;
+    color: var(--muted);
+    background: transparent;
+    border: 0;
+    border-bottom: 2px solid transparent;
+    margin-bottom: -1px;
+    padding: 0.5rem 0.7rem;
+    cursor: pointer;
+}
+
+.page-tabs button[aria-selected="true"] {
+    color: var(--text);
+    border-bottom-color: var(--accent);
+}
+
+.page-tabs button:hover:not([aria-selected="true"]) {
+    color: var(--text);
+}
+
 .nav-count {
     display: inline-block;
     min-width: 1.1rem;
