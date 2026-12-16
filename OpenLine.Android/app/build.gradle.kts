@@ -8,11 +8,11 @@ if (file("google-services.json").exists()) {
 }
 
 android {
-    namespace = "com.openline.phone"
+    namespace = "com.lukevo.openline"
     compileSdk = 35
 
     defaultConfig {
-        applicationId = "com.openline.phone"
+        applicationId = "com.lukevo.openline"
         minSdk = 26
         targetSdk = 35
         versionCode = 1

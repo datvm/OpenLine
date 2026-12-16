@@ -1,4 +1,4 @@
-export const ANDROID_PACKAGE_NAME = "com.openline.phone";
+export const ANDROID_PACKAGE_NAME = "com.lukevo.openline";
 
 export type AndroidFirebaseClient = {
   applicationId: string;
