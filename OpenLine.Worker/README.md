@@ -66,9 +66,9 @@ If every owner is lost, promote someone from the command line:
 npx wrangler d1 execute openline --remote --command "UPDATE users SET role = 'owner' WHERE email = 'you@example.com'"
 ```
 
-### Operator settings (owner web Settings, stored in D1)
+### Operator settings (owner web Admin Config, stored in D1)
 
-Settings → **Operator settings** edits these. Secret fields are write-only: the API returns only whether each one is set and where it comes from, never the value. Blank keeps a stored secret; **Remove** deletes it.
+Settings → **Admin Config** edits these (Provider, Owners, Push, Assistant). Secret fields are write-only: the API returns only whether each one is set and where it comes from, never the value. Blank keeps a stored secret; **Remove** deletes it. Save the active provider’s credentials first, then load phone numbers from that carrier. If the account has only one number, OpenLine uses it without a picker.
 
 A Worker variable or secret with the same name **overrides** D1 and shows as read-only in Settings. Leave them unset unless you want a value pinned outside the app. Each Worker isolate re-reads `operator_config` at most every 30 seconds, so a save applies at once on the isolate that handled it and within 30 seconds everywhere else.
 
@@ -328,7 +328,7 @@ From an empty Cloudflare account (no D1, R2, Worker, Pages project, or Access ap
    ```
    Then Pages → the project → **Custom domains** → add your custom hostname. Worker `routes` on that hostname still take `/api`, `/twilio`, `/signalwire`, and `/login`.
 8. **Claim owner.** Open `https://your-domain.example`, sign in, and confirm Settings shows **Role: Owner**. Only then add household members to the Access Allow policy.
-9. **Operator settings.** As owner, fill Settings → Operator settings: provider, carrier SIDs and secrets, public origin (`https://your-worker.workers.dev` until the custom-domain bypass passes), VAPID keys (`npx web-push generate-vapid-keys`), Gemini key. Add household lines under Household numbers.
+9. **Admin Config.** As owner, open Settings → Admin Config: pick the provider, save that carrier’s SIDs and secrets, public origin (`https://your-worker.workers.dev` until the custom-domain bypass passes), then load numbers from the carrier. Fill VAPID keys (`npx web-push generate-vapid-keys`) and Gemini under the Push and Assistant sub-tabs.
 10. **Carrier webhooks** (below) and the curl checks in section 4.
 
 That is the whole Worker configuration: two committed `vars` (`TEAM_DOMAIN`, `POLICY_AUD`) and one secret (`OPERATOR_SECRET_KEY`), plus the optional Android service token. Missing **active-provider** fields return 503 on tokens/SMS/REST/webhooks, not a crash on `/api/me`.
@@ -366,7 +366,8 @@ Confirm `observability.enabled` and `observability.traces.enabled` remain `true`
 | GET/PUT | `/api/me` | Profile + `agentPrompt` + notify / DND / ring timeout / household `holdMusicUrl` + `provider` + `defaultE164` + `role` / `isOwner` |
 | GET | `/api/users` | Owner only. Household members `{ users: [{ email, name, role, createdAt }] }` |
 | PUT | `/api/users` | Owner only. `{ email, role: "owner" \| "member" }`. Creates the user if needed. 409 if it would leave zero owners |
-| GET/PUT | `/api/operator` | Owner only, web Settings. Public fields as strings, secrets only as `{field}Set`; `sources` says `env`, `db`, or `unset` per field; plus `secretKeyConfigured` and `unreadableSecrets`. PUT: a blank secret keeps the stored value, a blank public field deletes it, `clear: [field…]` deletes named fields. Secrets need `OPERATOR_SECRET_KEY` (503 otherwise) |
+| GET/PUT | `/api/operator` | Owner only, web Admin Config. Public fields as strings, secrets only as `{field}Set`; `sources` says `env`, `db`, or `unset` per field; plus `secretKeyConfigured` and `unreadableSecrets`. PUT: a blank secret keeps the stored value, a blank public field deletes it, `clear: [field…]` deletes named fields. Secrets need `OPERATOR_SECRET_KEY` (503 otherwise) |
+| GET | `/api/operator/phone-numbers` | Owner only. Lists Incoming Phone Numbers from the active provider after credentials are saved. `{ provider, numbers: [{ e164, label, sid }] }`. Provider API failures return `{ error, code }` with the carrier status/message. |
 | GET/PUT | `/api/numbers` | Household lines `{ provider, defaultE164, numbers: [{ e164, label, isDefault }] }`. PUT replaces the list; exactly one default |
 | POST/GET | `/api/clients` | Register / list household clients |
 | DELETE | `/api/clients/:id` | Revoke (`revoked_at`) |
@@ -381,10 +382,10 @@ Confirm `observability.enabled` and `observability.traces.enabled` remain `true`
 | GET | `/api/conversations` | Ordered by `lastMessageAt` desc. `unread` is household-seen: an inbound message newer than `lastReadAt` |
 | POST | `/api/conversations/:id/read` | Sets household `last_read_at`. Any member opening the thread marks it seen for everyone |
 | GET | `/api/conversations/:id/messages` | Thread. Outbound messages include `deliveryStatus` (`queued`, `sending`, `sent`, `delivered`, `undelivered`, `failed`) |
-| POST | `/api/sms` | `{ to, body, from? }` via the active provider. Omit `from` → default household line. Unknown `from` is 400. Always stores a row. Immediate failure is `deliveryStatus: failed` (HTTP 201) with `errorMessage`. Success stores the provider status and requests `{prefix}/sms/status` |
+| POST | `/api/sms` | `{ to, body, from? }` via the active provider. Omit `from` → default household line. Unknown `from` is 400. Missing credentials / unreachable carrier is `{ error, code }` (503/502) and does not store a row. Provider rejections still store a row: `deliveryStatus: failed` (HTTP 201) with `errorMessage` and top-level `error`. Success stores the provider status and requests `{prefix}/sms/status` |
 | GET | `/api/calls` | Recent first, limit 100 |
 | POST | `/api/calls/outbound` | Removed (410). Do not insert client-supplied CallSids. |
-| POST | `/api/calls/place` | SignalWire only: `{ to, from? }`. REST-creates a Compatibility call to the stored `clients.fabric_address` whose Url is `/signalwire/voice/outbound?Dest=&Identity=` (query only). 409 on Twilio or if the device has not registered a Fabric address. |
+| POST | `/api/calls/place` | SignalWire only: `{ to, from? }`. REST-creates a Compatibility call to the stored `clients.fabric_address` whose Url is `/signalwire/voice/outbound?Dest=&Identity=` (query only). 409 on Twilio or if the device has not registered a Fabric address. Carrier/config failures return `{ error, code }` instead of a generic 502. |
 | GET | `/api/voice/token` | Header `X-OpenLine-Client: <identity>` or `?identity=`. Returns `{ token, identity, ttlSec, provider }`. Twilio JWT VoiceGrant or SignalWire Fabric SAT keyed to `clients.identity` |
 | GET | `/api/voicemails` | Includes `fromE164` and `listenedAt` (null until played) |
 | GET | `/api/voicemails/:id/audio` | Streams from R2 |

@@ -11,12 +11,12 @@
     <form class="stack" @onsubmit="SendNewAsync" @onsubmit:preventDefault>
         <label>
             To
-            <input type="tel" inputmode="tel" autocomplete="tel" placeholder="+15551234567" @bind="_to" />
+            <input type="tel" inputmode="tel" autocomplete="tel" placeholder="+15551234567" @bind="_to" @bind:event="oninput" />
         </label>
         <LinePicker />
         <label>
             Message
-            <textarea rows="2" @bind="_body"></textarea>
+            <textarea rows="2" @bind="_body" @bind:event="oninput"></textarea>
         </label>
         @if (!string.IsNullOrEmpty(_error))
         {
@@ -91,6 +91,8 @@
             _error = State.ActionError ?? "Could not send.";
             return;
         }
+        if (!string.IsNullOrEmpty(State.ActionError))
+            _error = State.ActionError;
 
         _body = "";
         _to = e164;

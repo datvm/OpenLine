@@ -148,6 +148,8 @@
 
         _number = e164;
         await State.ConnectAsync(e164);
+        if (!string.IsNullOrEmpty(State.ActionError))
+            _dialError = State.ActionError;
     }
 
     public void Dispose() => State.Changed -= OnChanged;

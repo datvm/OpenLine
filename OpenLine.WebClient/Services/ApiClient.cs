@@ -75,6 +75,9 @@ public sealed class ApiClient
     public Task<OperatorConfigDto?> SaveOperatorAsync(IReadOnlyDictionary<string, object> body, CancellationToken ct = default) =>
         SendAsync<OperatorConfigDto>(HttpMethod.Put, "api/operator", body, ct: ct);
 
+    public Task<ProviderNumbersResponse?> GetProviderNumbersAsync(CancellationToken ct = default) =>
+        SendAsync<ProviderNumbersResponse>(HttpMethod.Get, "api/operator/phone-numbers", ct: ct);
+
     public Task<ClientDto?> RegisterClientAsync(string label, CancellationToken ct = default) =>
         SendAsync<ClientDto>(HttpMethod.Post, "api/clients", new RegisterClientRequest(label), ct: ct);
 
@@ -265,17 +268,32 @@ public sealed class ApiClient
         try
         {
             using var doc = JsonDocument.Parse(text);
-            if (doc.RootElement.TryGetProperty("error", out var error)
-                && error.ValueKind == JsonValueKind.String)
-            {
-                return error.GetString();
-            }
+            var root = doc.RootElement;
+            var message = ReadString(root, "error")
+                ?? ReadString(root, "errorMessage")
+                ?? ReadString(root, "message");
+            if (string.IsNullOrWhiteSpace(message))
+                return null;
+
+            var code = ReadString(root, "code") ?? ReadString(root, "errorCode");
+            return string.IsNullOrWhiteSpace(code) ? message : $"{message} (code {code})";
         }
         catch
         {
             // ignore
         }
 
+        return null;
+    }
+
+    private static string? ReadString(JsonElement root, string name)
+    {
+        if (!root.TryGetProperty(name, out var value))
+            return null;
+        if (value.ValueKind == JsonValueKind.String)
+            return value.GetString();
+        if (value.ValueKind == JsonValueKind.Number)
+            return value.ToString();
         return null;
     }
 

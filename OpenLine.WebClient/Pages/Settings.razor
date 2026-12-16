@@ -5,302 +5,155 @@
 <PageTitle>Settings — OpenLine</PageTitle>
 <h1>Settings</h1>
 
-<section class="panel" aria-label="Profile">
-    <h2>Me</h2>
-    <dl class="meta-list">
-        <div>
-            <dt>Email</dt>
-            <dd>@(State.Me?.Email ?? "—")</dd>
-        </div>
-        <div>
-            <dt>Role</dt>
-            <dd>@(State.IsOwner ? "Owner" : "Member")</dd>
-        </div>
-    </dl>
-    <form class="stack" @onsubmit="SaveMeAsync" @onsubmit:preventDefault>
-        <label>
-            Name
-            <input type="text" @bind="_name" />
-        </label>
-        <label>
-            Assistant prompt
-            <textarea rows="6" @bind="_agentPrompt" placeholder="Greeting: Hello, Luke is busy. I'm his assistant.&#10;Take a message. Ask for a name and a number."></textarea>
-        </label>
-        <p class="muted">Used when you hand a call to the assistant. A line starting with Greeting: is spoken first. The rest is instructions: personality, what to collect, and facts it may use.</p>
-        <label class="check">
-            <input type="checkbox" @bind="_notifySms" />
-            Notify for SMS
-        </label>
-        <label class="check">
-            <input type="checkbox" @bind="_notifyCalls" />
-            Notify for calls
-        </label>
-        <label class="check">
-            <input type="checkbox" @bind="_doNotRing" />
-            Do not ring
-        </label>
-        <p class="muted">
-            SMS push follows “Notify for SMS”. Call and voicemail push follow “Notify for calls”.
-            Do not ring, or turning off call notifications, mutes the incoming banner and call push
-            on your devices only. Everyone else in the household still rings.
-        </p>
-        <label>
-            Ring timeout (seconds)
-            <input type="number" min="5" max="120" @bind="_ringTimeoutSec" />
-        </label>
-        <label>
-            Hold music URL
-            <input type="url" @bind="_holdMusicUrl" placeholder="https://" autocomplete="off" />
-        </label>
-        <p class="muted">Public https audio the carrier can fetch (mp3 or wav). Household-wide.</p>
-        <div class="preset-row" role="group" aria-label="Hold music presets">
-            @foreach (var preset in HoldMusicPresets)
-            {
-                <button type="button" class="btn compact" @onclick="() => _holdMusicUrl = preset.Url">@preset.Label</button>
-            }
-        </div>
-        <button type="submit" class="btn primary">Save</button>
-        @if (_saved)
-        {
-            <p class="muted">Saved.</p>
-        }
-    </form>
-</section>
+<div class="page-tabs" role="tablist" aria-label="Settings">
+    <button type="button" role="tab" aria-selected="@(_tab == "profile")" @onclick='() => _tab = "profile"'>Profile</button>
+    @if (State.IsOwner)
+    {
+        <button type="button" role="tab" aria-selected="@(_tab == "admin")" @onclick='() => _tab = "admin"'>Admin Config</button>
+    }
+</div>
 
-@if (State.IsOwner)
+@if (_tab == "admin" && State.IsOwner)
 {
-    <section class="panel" aria-label="Household owners">
-        <h2>Household owners</h2>
-        <p class="muted">
-            The first person to sign in is owner. Owners can add or remove owners here.
-            At least one owner must remain. Cloudflare Access passkey and email OTP do not send an owner claim.
-        </p>
-        @if (!string.IsNullOrEmpty(_ownersError))
+    <AdminConfig />
+}
+else
+{
+    <section class="panel" aria-label="Profile">
+        <h2>Me</h2>
+        <dl class="meta-list">
+            <div>
+                <dt>Email</dt>
+                <dd>@(State.Me?.Email ?? "—")</dd>
+            </div>
+            <div>
+                <dt>Role</dt>
+                <dd>@(State.IsOwner ? "Owner" : "Member")</dd>
+            </div>
+        </dl>
+        <form class="stack" @onsubmit="SaveMeAsync" @onsubmit:preventDefault>
+            <label>
+                Name
+                <input type="text" @bind="_name" />
+            </label>
+            <label>
+                Assistant prompt
+                <textarea rows="6" @bind="_agentPrompt" placeholder="Greeting: Hello, Luke is busy. I'm his assistant.&#10;Take a message. Ask for a name and a number."></textarea>
+            </label>
+            <p class="muted">Used when you hand a call to the assistant. A line starting with Greeting: is spoken first. The rest is instructions: personality, what to collect, and facts it may use.</p>
+            <label class="check">
+                <input type="checkbox" @bind="_notifySms" />
+                Notify for SMS
+            </label>
+            <label class="check">
+                <input type="checkbox" @bind="_notifyCalls" />
+                Notify for calls
+            </label>
+            <label class="check">
+                <input type="checkbox" @bind="_doNotRing" />
+                Do not ring
+            </label>
+            <p class="muted">
+                SMS push follows “Notify for SMS”. Call and voicemail push follow “Notify for calls”.
+                Do not ring, or turning off call notifications, mutes the incoming banner and call push
+                on your devices only. Everyone else in the household still rings.
+            </p>
+            <label>
+                Ring timeout (seconds)
+                <input type="number" min="5" max="120" @bind="_ringTimeoutSec" />
+            </label>
+            <label>
+                Hold music URL
+                <input type="url" @bind="_holdMusicUrl" placeholder="https://" autocomplete="off" />
+            </label>
+            <p class="muted">Public https audio the carrier can fetch (mp3 or wav). Household-wide.</p>
+            <div class="preset-row" role="group" aria-label="Hold music presets">
+                @foreach (var preset in HoldMusicPresets)
+                {
+                    <button type="button" class="btn compact" @onclick="() => _holdMusicUrl = preset.Url">@preset.Label</button>
+                }
+            </div>
+            <button type="submit" class="btn primary">Save</button>
+            @if (_saved)
+            {
+                <p class="muted">Saved.</p>
+            }
+        </form>
+    </section>
+
+    <section class="panel" aria-label="This device">
+        <h2>This device</h2>
+        <dl class="meta-list">
+            <div>
+                <dt>Identity</dt>
+                <dd class="mono">@(State.ClientIdentity ?? "Not registered")</dd>
+            </div>
+            <div>
+                <dt>Client id</dt>
+                <dd class="mono">@(State.ClientId ?? "—")</dd>
+            </div>
+        </dl>
+        <p class="muted">This browser keeps a client identity until you revoke the session.</p>
+        @if (State.Voice.IsRegistered)
         {
-            <p class="field-error">@_ownersError</p>
+            <p class="muted">This browser is registered for calls.</p>
         }
-        @if (!State.HouseholdUsers.Any())
+    </section>
+
+    <section class="panel" aria-label="Web push">
+        <h2>Web push</h2>
+        @if (State.PushEnabled)
         {
-            <p class="muted">No household members loaded.</p>
+            <p>Push is enabled on this device.</p>
+        }
+        else
+        {
+            <p class="muted">Alerts for calls and messages while this tab is in the background.</p>
+            <button type="button" class="btn primary" @onclick="EnablePushAsync">Enable web push</button>
+        }
+    </section>
+
+    <section class="panel" aria-label="Sessions">
+        <h2>Sessions</h2>
+        @if (!State.Clients.Any())
+        {
+            <p class="empty">No sessions loaded.</p>
         }
         else
         {
             <ul class="rows">
-                @foreach (var person in State.HouseholdUsers)
+                @foreach (var client in State.Clients)
                 {
-                    var isOwner = string.Equals(person.Role, "owner", StringComparison.OrdinalIgnoreCase);
+                    var current = string.Equals(client.Id, State.ClientId, StringComparison.Ordinal)
+                        || string.Equals(client.Identity, State.ClientIdentity, StringComparison.Ordinal);
                     <li class="row">
                         <div>
-                            <div class="row-title">@(string.IsNullOrWhiteSpace(person.Name) ? person.Email : person.Name)</div>
-                            <div class="muted">@person.Email · @(isOwner ? "Owner" : "Member")</div>
+                            <div class="row-title">@(string.IsNullOrWhiteSpace(client.Label) ? client.Identity : client.Label)</div>
+                            <div class="muted">
+                                @(client.UserEmail ?? "")
+                                @if (current)
+                                {
+                                    <text> · this device</text>
+                                }
+                                @if (client.RevokedAt is not null)
+                                {
+                                    <text> · revoked</text>
+                                }
+                            </div>
+                            <div class="muted">Last seen @Display.When(client.LastSeen)</div>
                         </div>
                         <div class="row-meta">
-                            @if (isOwner)
+                            @if (client.RevokedAt is null)
                             {
-                                <button type="button" class="btn compact" @onclick='() => SetRoleAsync(person.Email, "member")' disabled="@(_ownerCount <= 1)">Remove owner</button>
-                            }
-                            else
-                            {
-                                <button type="button" class="btn compact" @onclick='() => SetRoleAsync(person.Email, "owner")'>Make owner</button>
+                                <button type="button" class="btn" @onclick="() => RevokeAsync(client.Id)">Revoke</button>
                             }
                         </div>
                     </li>
                 }
             </ul>
         }
-        <form class="stack" @onsubmit="AddOwnerAsync" @onsubmit:preventDefault>
-            <label>
-                Add owner by email
-                <input type="email" @bind="_newOwnerEmail" placeholder="you@example.com" autocomplete="off" />
-            </label>
-            <button type="submit" class="btn primary">Add owner</button>
-        </form>
-    </section>
-
-    <section class="panel" aria-label="Operator settings">
-        <h2>Operator settings</h2>
-        <p class="muted">
-            Carrier keys, Web Push, and the assistant key live in D1. Only owners can edit them, and only on this web client.
-            Secrets are encrypted with the <code>OPERATOR_SECRET_KEY</code> Worker secret and are never shown again.
-            Leave a secret blank to keep it. A field set as a Worker variable or secret wins over D1 and is read-only here.
-        </p>
-        @if (State.Operator is { SecretKeyConfigured: false })
-        {
-            <p class="field-error">OPERATOR_SECRET_KEY is not set on the Worker, so secrets cannot be saved here yet.</p>
-        }
-        @if (State.Operator?.UnreadableSecrets is { Count: > 0 } unreadable)
-        {
-            <p class="field-error">Stored secrets could not be decrypted (the key changed?): @string.Join(", ", unreadable). Enter them again.</p>
-        }
-        @if (!string.IsNullOrEmpty(_operatorError))
-        {
-            <p class="field-error">@_operatorError</p>
-        }
-        <form class="stack" @onsubmit="SaveOperatorAsync" @onsubmit:preventDefault>
-            <label>
-                Telephony provider
-                <select @bind="_telephonyProvider" disabled="@IsFromEnv("telephonyProvider")">
-                    <option value="twilio">Twilio</option>
-                    <option value="signalwire">SignalWire</option>
-                </select>
-            </label>
-            @if (IsFromEnv("telephonyProvider"))
-            {
-                <p class="muted">Set by the Worker <code>TELEPHONY_PROVIDER</code> variable.</p>
-            }
-            @foreach (var group in OperatorFields.GroupBy(f => f.Group))
-            {
-                <h3>@group.Key</h3>
-                @foreach (var field in group)
-                {
-                    var key = field.Key;
-                    var fromEnv = IsFromEnv(key);
-                    <label>
-                        @field.Label
-                        @if (field.Secret)
-                        {
-                            <input type="password" value="@Draft(key)" @onchange="e => _operatorDraft[key] = e.Value?.ToString() ?? string.Empty"
-                                   placeholder="@SecretPlaceholder(key)" autocomplete="new-password"
-                                   disabled="@(fromEnv || State.Operator?.SecretKeyConfigured != true)" />
-                        }
-                        else
-                        {
-                            <input value="@Draft(key)" @onchange="e => _operatorDraft[key] = e.Value?.ToString() ?? string.Empty"
-                                   placeholder="@field.Placeholder" autocomplete="off" disabled="@fromEnv" />
-                        }
-                    </label>
-                    @if (fromEnv)
-                    {
-                        <p class="muted">Set by the Worker environment (<code>@field.EnvName</code>).</p>
-                    }
-                    else if (field.Secret && Source(key) == "db")
-                    {
-                        <button type="button" class="btn compact" @onclick="() => ClearSecretAsync(key)">Remove stored @field.Label.ToLowerInvariant()</button>
-                    }
-                }
-            }
-            <button type="submit" class="btn primary">Save operator settings</button>
-            @if (_operatorSaved)
-            {
-                <p class="muted">Operator settings saved.</p>
-            }
-        </form>
     </section>
 }
-
-<section class="panel" aria-label="Household numbers">
-    <h2>Household numbers</h2>
-    <p class="muted">
-        Provider: @(State.Me?.Provider ?? State.Provider). Every listed E.164 belongs to this provider.
-        Point each number at the same webhook URLs in the carrier console.
-    </p>
-    @if (!string.IsNullOrEmpty(_numbersError))
-    {
-        <p class="field-error">@_numbersError</p>
-    }
-    <form class="stack" @onsubmit="SaveNumbersAsync" @onsubmit:preventDefault>
-        @for (var i = 0; i < _numbers.Count; i++)
-        {
-            var index = i;
-            <div class="number-row">
-                <label>
-                    Number
-                    <input type="tel" inputmode="tel" placeholder="+15551234567" @bind="_numbers[index].E164" />
-                </label>
-                <label>
-                    Label
-                    <input type="text" placeholder="Home" @bind="_numbers[index].Label" />
-                </label>
-                <label class="check">
-                    <input type="radio" name="default-number" checked="@_numbers[index].IsDefault" @onchange="() => SetDefault(index)" />
-                    Default
-                </label>
-                <button type="button" class="btn compact" @onclick="() => RemoveNumber(index)" disabled="@(_numbers.Count <= 1)">Remove</button>
-            </div>
-        }
-        <div class="preset-row">
-            <button type="button" class="btn compact" @onclick="AddNumber">Add number</button>
-            <button type="submit" class="btn primary">Save numbers</button>
-        </div>
-        @if (_numbersSaved)
-        {
-            <p class="muted">Numbers saved.</p>
-        }
-    </form>
-</section>
-
-<section class="panel" aria-label="This device">
-    <h2>This device</h2>
-    <dl class="meta-list">
-        <div>
-            <dt>Identity</dt>
-            <dd class="mono">@(State.ClientIdentity ?? "Not registered")</dd>
-        </div>
-        <div>
-            <dt>Client id</dt>
-            <dd class="mono">@(State.ClientId ?? "—")</dd>
-        </div>
-    </dl>
-    <p class="muted">This browser keeps a client identity until you revoke the session.</p>
-    @if (State.Voice.IsRegistered)
-    {
-        <p class="muted">This browser is registered for calls.</p>
-    }
-</section>
-
-<section class="panel" aria-label="Web push">
-    <h2>Web push</h2>
-    @if (State.PushEnabled)
-    {
-        <p>Push is enabled on this device.</p>
-    }
-    else
-    {
-        <p class="muted">Alerts for calls and messages while this tab is in the background.</p>
-        <button type="button" class="btn primary" @onclick="EnablePushAsync">Enable web push</button>
-    }
-</section>
-
-<section class="panel" aria-label="Sessions">
-    <h2>Sessions</h2>
-    @if (!State.Clients.Any())
-    {
-        <p class="empty">No sessions loaded.</p>
-    }
-    else
-    {
-        <ul class="rows">
-            @foreach (var client in State.Clients)
-            {
-                var current = string.Equals(client.Id, State.ClientId, StringComparison.Ordinal)
-                    || string.Equals(client.Identity, State.ClientIdentity, StringComparison.Ordinal);
-                <li class="row">
-                    <div>
-                        <div class="row-title">@(string.IsNullOrWhiteSpace(client.Label) ? client.Identity : client.Label)</div>
-                        <div class="muted">
-                            @(client.UserEmail ?? "")
-                            @if (current)
-                            {
-                                <text> · this device</text>
-                            }
-                            @if (client.RevokedAt is not null)
-                            {
-                                <text> · revoked</text>
-                            }
-                        </div>
-                        <div class="muted">Last seen @Display.When(client.LastSeen)</div>
-                    </div>
-                    <div class="row-meta">
-                        @if (client.RevokedAt is null)
-                        {
-                            <button type="button" class="btn" @onclick="() => RevokeAsync(client.Id)">Revoke</button>
-                        }
-                    </div>
-                </li>
-            }
-        </ul>
-    }
-</section>
 
 @code {
     private static readonly (string Label, string Url)[] HoldMusicPresets =
@@ -310,6 +163,7 @@
         ("Chopin", "https://s3.amazonaws.com/com.twilio.sounds.music/ith_chopin-15-2.mp3"),
     ];
 
+    private string _tab = "profile";
     private string _name = "";
     private string _agentPrompt = "";
     private bool _notifySms;
@@ -319,65 +173,7 @@
     private string _holdMusicUrl = HoldMusicPresets[0].Url;
     private bool _saved;
     private bool _hydrated;
-    private readonly List<NumberDraft> _numbers = [];
-    private bool _numbersSaved;
-    private string? _numbersError;
-    private bool _numbersHydrated;
-    private string _newOwnerEmail = "";
-    private string? _ownersError;
     private bool _ownerAdminRequested;
-    private bool _operatorHydrated;
-    private bool _operatorSaved;
-    private string? _operatorError;
-    private string _telephonyProvider = "twilio";
-    private readonly Dictionary<string, string> _operatorDraft = new();
-
-    private sealed record OperatorField(string Key, string EnvName, string Group, string Label, bool Secret = false, string? Placeholder = null);
-
-    private static readonly OperatorField[] OperatorFields =
-    [
-        new("twilioAccountSid", "TWILIO_ACCOUNT_SID", "Twilio", "Account SID", Placeholder: "ACxxxxxxxx"),
-        new("twilioAuthToken", "TWILIO_AUTH_TOKEN", "Twilio", "Auth token", Secret: true),
-        new("twilioApiKey", "TWILIO_API_KEY", "Twilio", "API key SID", Placeholder: "SKxxxxxxxx"),
-        new("twilioApiSecret", "TWILIO_API_SECRET", "Twilio", "API secret", Secret: true),
-        new("twilioTwimlAppSid", "TWILIO_TWIML_APP_SID", "Twilio", "TwiML App SID", Placeholder: "APxxxxxxxx"),
-        new("twilioPhoneNumber", "TWILIO_PHONE_NUMBER", "Twilio", "Bootstrap number", Placeholder: "+15551234567"),
-        new("twilioPublicOrigin", "TWILIO_PUBLIC_ORIGIN", "Twilio", "Public origin", Placeholder: "https://openline.example.workers.dev"),
-        new("twilioPushCredentialSid", "TWILIO_PUSH_CREDENTIAL_SID", "Twilio", "Push credential SID", Placeholder: "CRxxxxxxxx"),
-        new("signalwireSpace", "SIGNALWIRE_SPACE", "SignalWire", "Space", Placeholder: "example"),
-        new("signalwireProjectId", "SIGNALWIRE_PROJECT_ID", "SignalWire", "Project ID"),
-        new("signalwireApiToken", "SIGNALWIRE_API_TOKEN", "SignalWire", "API token", Secret: true),
-        new("signalwireSigningKey", "SIGNALWIRE_SIGNING_KEY", "SignalWire", "Signing key", Secret: true),
-        new("signalwirePhoneNumber", "SIGNALWIRE_PHONE_NUMBER", "SignalWire", "Bootstrap number", Placeholder: "+15551234567"),
-        new("signalwireApplicationSid", "SIGNALWIRE_APPLICATION_SID", "SignalWire", "Application SID"),
-        new("signalwirePublicOrigin", "SIGNALWIRE_PUBLIC_ORIGIN", "SignalWire", "Public origin", Placeholder: "https://openline.example.workers.dev"),
-        new("vapidPublicKey", "VAPID_PUBLIC_KEY", "Web push", "VAPID public key"),
-        new("vapidPrivateKey", "VAPID_PRIVATE_KEY", "Web push", "VAPID private key", Secret: true),
-        new("vapidSubject", "VAPID_SUBJECT", "Web push", "VAPID subject", Placeholder: "mailto:you@example.com"),
-        new("geminiApiKey", "GEMINI_API_KEY", "Assistant", "Gemini API key", Secret: true),
-    ];
-
-    private string Source(string key) => State.Operator?.Source(key) ?? "unset";
-
-    private bool IsFromEnv(string key) => Source(key) == "env";
-
-    private string Draft(string key) => _operatorDraft.TryGetValue(key, out var value) ? value : string.Empty;
-
-    private string SecretPlaceholder(string key) => Source(key) switch
-    {
-        "env" => "Set by Worker secret",
-        "db" => "Stored — leave blank to keep",
-        _ => State.Operator?.SecretKeyConfigured == true ? "Not set" : "Needs OPERATOR_SECRET_KEY",
-    };
-
-    private int _ownerCount => State.HouseholdUsers.Count(u => string.Equals(u.Role, "owner", StringComparison.OrdinalIgnoreCase));
-
-    private sealed class NumberDraft
-    {
-        public string E164 { get; set; } = "";
-        public string Label { get; set; } = "";
-        public bool IsDefault { get; set; }
-    }
 
     protected override void OnInitialized()
     {
@@ -390,20 +186,18 @@
         await State.LoadClientsAsync();
         await EnsureOwnerAdminAsync();
         HydrateFromMe();
-        HydrateOperator();
     }
 
     private void OnChanged()
     {
         HydrateFromMe();
-        HydrateNumbers();
-        HydrateOperator();
         InvokeAsync(StateHasChanged);
         if (!_ownerAdminRequested && State.IsOwner)
             InvokeAsync(EnsureOwnerAdminAsync);
+        if (_tab == "admin" && !State.IsOwner)
+            _tab = "profile";
     }
 
-    // MainLayout loads Me concurrently, so on a direct visit Me may arrive after this page initializes.
     private async Task EnsureOwnerAdminAsync()
     {
         if (_ownerAdminRequested || !State.IsOwner)
@@ -429,166 +223,6 @@
             ? HoldMusicPresets[0].Url
             : State.Me.HoldMusicUrl;
         _hydrated = true;
-    }
-
-    private void HydrateNumbers()
-    {
-        if (_numbersHydrated && State.Numbers.Count > 0)
-            return;
-        if (State.Numbers.Count == 0 && _numbers.Count > 0)
-            return;
-
-        _numbers.Clear();
-        foreach (var number in State.Numbers)
-        {
-            _numbers.Add(new NumberDraft
-            {
-                E164 = number.E164,
-                Label = number.Label ?? "",
-                IsDefault = number.IsDefault
-            });
-        }
-        if (_numbers.Count == 0 && !string.IsNullOrEmpty(State.Me?.DefaultE164))
-        {
-            _numbers.Add(new NumberDraft { E164 = State.Me.DefaultE164, IsDefault = true });
-        }
-        if (_numbers.Count == 0)
-            _numbers.Add(new NumberDraft { IsDefault = true });
-        _numbersHydrated = State.Numbers.Count > 0;
-    }
-
-    private void AddNumber() => _numbers.Add(new NumberDraft());
-
-    private void RemoveNumber(int index)
-    {
-        if (_numbers.Count <= 1)
-            return;
-        var wasDefault = _numbers[index].IsDefault;
-        _numbers.RemoveAt(index);
-        if (wasDefault)
-            _numbers[0].IsDefault = true;
-    }
-
-    private void SetDefault(int index)
-    {
-        for (var i = 0; i < _numbers.Count; i++)
-            _numbers[i].IsDefault = i == index;
-    }
-
-    private async Task SaveNumbersAsync()
-    {
-        _numbersSaved = false;
-        _numbersError = null;
-        var parsed = new List<NumberDto>();
-        foreach (var draft in _numbers)
-        {
-            if (!Display.TryNormalizeE164(draft.E164, out var e164))
-            {
-                _numbersError = "Each number must be E.164, for example +15551234567.";
-                return;
-            }
-            parsed.Add(new NumberDto(e164, string.IsNullOrWhiteSpace(draft.Label) ? null : draft.Label.Trim(), draft.IsDefault));
-        }
-        if (parsed.Count == 0)
-        {
-            _numbersError = "Add at least one household number.";
-            return;
-        }
-        if (parsed.Select(n => n.E164).Distinct(StringComparer.Ordinal).Count() != parsed.Count)
-        {
-            _numbersError = "Duplicate numbers are not allowed.";
-            return;
-        }
-        if (!parsed.Any(n => n.IsDefault))
-            parsed[0] = parsed[0] with { IsDefault = true };
-
-        var saved = await State.SaveNumbersAsync(parsed);
-        if (saved is null)
-        {
-            _numbersError = State.ActionError ?? "Could not save household numbers.";
-            return;
-        }
-
-        _numbersHydrated = false;
-        HydrateNumbers();
-        _numbersSaved = true;
-    }
-
-    private void HydrateOperator()
-    {
-        if (_operatorHydrated && State.Operator is not null)
-            return;
-        var op = State.Operator;
-        if (op is null)
-            return;
-
-        _telephonyProvider = string.IsNullOrWhiteSpace(op.TelephonyProvider) ? "twilio" : op.TelephonyProvider.Trim().ToLowerInvariant();
-        _operatorDraft.Clear();
-        foreach (var field in OperatorFields.Where(f => !f.Secret))
-            _operatorDraft[field.Key] = op.Value(field.Key);
-        _operatorHydrated = true;
-    }
-
-    private async Task SetRoleAsync(string email, string role)
-    {
-        _ownersError = null;
-        var updated = await State.SetHouseholdRoleAsync(email, role);
-        if (updated is null)
-            _ownersError = State.ActionError ?? "Could not update household role.";
-    }
-
-    private async Task AddOwnerAsync()
-    {
-        _ownersError = null;
-        var email = _newOwnerEmail.Trim();
-        if (string.IsNullOrEmpty(email))
-        {
-            _ownersError = "Enter an email address.";
-            return;
-        }
-        var updated = await State.SetHouseholdRoleAsync(email, "owner");
-        if (updated is null)
-        {
-            _ownersError = State.ActionError ?? "Could not add owner.";
-            return;
-        }
-        _newOwnerEmail = "";
-    }
-
-    private async Task SaveOperatorAsync()
-    {
-        var body = new Dictionary<string, object>();
-        if (!IsFromEnv("telephonyProvider"))
-            body["telephonyProvider"] = _telephonyProvider;
-        foreach (var field in OperatorFields)
-        {
-            if (IsFromEnv(field.Key))
-                continue;
-            var value = Draft(field.Key).Trim();
-            // Blank secrets are left out so the stored value is kept.
-            if (field.Secret && value.Length == 0)
-                continue;
-            body[field.Key] = value;
-        }
-        await SubmitOperatorAsync(body);
-    }
-
-    private Task ClearSecretAsync(string key) =>
-        SubmitOperatorAsync(new Dictionary<string, object> { ["clear"] = new[] { key } });
-
-    private async Task SubmitOperatorAsync(Dictionary<string, object> body)
-    {
-        _operatorSaved = false;
-        _operatorError = null;
-        var saved = await State.SaveOperatorAsync(body);
-        if (saved is null)
-        {
-            _operatorError = State.ActionError ?? "Could not save operator settings.";
-            return;
-        }
-        _operatorHydrated = false;
-        HydrateOperator();
-        _operatorSaved = true;
     }
 
     private async Task SaveMeAsync()

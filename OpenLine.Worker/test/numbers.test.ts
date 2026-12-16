@@ -241,3 +241,164 @@ describe("household numbers", () => {
     expect(outboundUrl.searchParams.get("Identity")).toBe(client.identity);
   });
 });
+
+describe("provider phone numbers and failure payloads", () => {
+  const fetches: Array<{ url: string; method: string }> = [];
+  let restoreFetch: (() => void) | undefined;
+
+  afterEach(() => {
+    restoreFetch?.();
+    restoreFetch = undefined;
+    fetches.length = 0;
+  });
+
+  function mockCarrier(handler: (url: string) => Response | Promise<Response>): void {
+    const original = globalThis.fetch;
+    restoreFetch = () => {
+      globalThis.fetch = original;
+    };
+    globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      fetches.push({ url, method: (init?.method ?? "GET").toUpperCase() });
+      return handler(url);
+    };
+  }
+
+  it("lists Twilio IncomingPhoneNumbers for owners and hides them from members", async () => {
+    const db = createMemoryD1();
+    const env = testEnv(db);
+    const ada = accessCtx("ada@house.test");
+    const bob = accessCtx("bob@house.test", "Bob");
+    mockCarrier((url) => {
+      if (url.includes("IncomingPhoneNumbers.json")) {
+        return Response.json({
+          incoming_phone_numbers: [
+            { phone_number: "+15555550100", friendly_name: "Home", sid: "PN1" },
+            { phone_number: "+15555550199", friendly_name: "+15555550199", sid: "PN2" },
+          ],
+        });
+      }
+      return new Response("", { status: 404 });
+    });
+    await worker.fetch(jsonRequest("/api/me", "GET"), env, ada);
+    await worker.fetch(jsonRequest("/api/me", "GET"), env, bob);
+
+    expect((await worker.fetch(jsonRequest("/api/operator/phone-numbers", "GET"), env, bob)).status).toBe(403);
+
+    const listed = await worker.fetch(jsonRequest("/api/operator/phone-numbers", "GET"), env, ada);
+    expect(listed.status).toBe(200);
+    expect(await listed.json()).toEqual({
+      provider: "twilio",
+      numbers: [
+        { e164: "+15555550100", label: "Home", sid: "PN1" },
+        { e164: "+15555550199", label: null, sid: "PN2" },
+      ],
+    });
+    expect(fetches[0]?.url).toContain("api.twilio.com");
+    expect(fetches[0]?.url).toContain("/IncomingPhoneNumbers.json");
+  });
+
+  it("returns the carrier error when listing numbers fails", async () => {
+    const env = testEnv(createMemoryD1());
+    const ada = accessCtx("ada@house.test");
+    mockCarrier(() =>
+      Response.json(
+        { code: 20003, message: "Authenticate", more_info: "https://www.twilio.com/docs/errors/20003" },
+        { status: 401 },
+      ),
+    );
+    await worker.fetch(jsonRequest("/api/me", "GET"), env, ada);
+    const listed = await worker.fetch(jsonRequest("/api/operator/phone-numbers", "GET"), env, ada);
+    expect(listed.status).toBe(401);
+    const body = (await listed.json()) as { error: string; code: string };
+    expect(body.code).toBe("20003");
+    expect(body.error).toContain("Authenticate");
+  });
+
+  it("lists SignalWire numbers on the Space host", async () => {
+    const env = testEnv(createMemoryD1(), {
+      TELEPHONY_PROVIDER: "signalwire",
+      SIGNALWIRE_SPACE: "example",
+      SIGNALWIRE_PROJECT_ID: "PJabc",
+      SIGNALWIRE_API_TOKEN: "api-token",
+      SIGNALWIRE_PHONE_NUMBER: "+15555550199",
+    });
+    const ada = accessCtx("ada@house.test");
+    mockCarrier((url) => {
+      if (url.includes("IncomingPhoneNumbers.json")) {
+        return Response.json({
+          incoming_phone_numbers: [{ phone_number: "+15555550199", friendly_name: "Shop", sid: "PN9" }],
+        });
+      }
+      return new Response("", { status: 404 });
+    });
+    await worker.fetch(jsonRequest("/api/me", "GET"), env, ada);
+    const listed = await worker.fetch(jsonRequest("/api/operator/phone-numbers", "GET"), env, ada);
+    expect(listed.status).toBe(200);
+    expect(await listed.json()).toMatchObject({
+      provider: "signalwire",
+      numbers: [{ e164: "+15555550199", label: "Shop", sid: "PN9" }],
+    });
+    expect(fetches[0]?.url).toContain("example.signalwire.com");
+  });
+
+  it("returns 503 with missing Twilio fields instead of a silent SMS failure", async () => {
+    const env = testEnv(createMemoryD1(), { TWILIO_ACCOUNT_SID: "", TWILIO_AUTH_TOKEN: "", TWILIO_PHONE_NUMBER: "+15555550100" });
+    const ada = accessCtx("ada@house.test");
+    await worker.fetch(jsonRequest("/api/me", "GET"), env, ada);
+    const sent = await worker.fetch(jsonRequest("/api/sms", "POST", { to: "+15555551999", body: "hello" }), env, ada);
+    expect(sent.status).toBe(503);
+    const body = (await sent.json()) as { error: string };
+    expect(body.error).toMatch(/Account SID|Auth token|not configured/i);
+  });
+
+  it("puts the carrier SMS error on the stored message", async () => {
+    const env = testEnv(createMemoryD1());
+    const ada = accessCtx("ada@house.test");
+    mockCarrier(() =>
+      Response.json({ code: 21211, message: "The 'To' number is not a valid phone number." }, { status: 400 }),
+    );
+    await worker.fetch(jsonRequest("/api/me", "GET"), env, ada);
+    const sent = await worker.fetch(jsonRequest("/api/sms", "POST", { to: "+15555551999", body: "hello" }), env, ada);
+    expect(sent.status).toBe(201);
+    expect(await sent.json()).toMatchObject({
+      deliveryStatus: "failed",
+      errorCode: "21211",
+      errorMessage: "The 'To' number is not a valid phone number.",
+      error: "The 'To' number is not a valid phone number.",
+    });
+  });
+
+  it("returns the SignalWire create-call error instead of a generic 502", async () => {
+    const db = createMemoryD1();
+    const env = testEnv(db, {
+      TELEPHONY_PROVIDER: "signalwire",
+      SIGNALWIRE_SPACE: "example",
+      SIGNALWIRE_PROJECT_ID: "PJabc",
+      SIGNALWIRE_API_TOKEN: "api-token",
+      SIGNALWIRE_SIGNING_KEY: "signing-key",
+      SIGNALWIRE_PHONE_NUMBER: "+15555550199",
+    });
+    const ada = accessCtx("ada@house.test");
+    mockCarrier(() => Response.json({ code: 20404, message: "The requested resource was not found" }, { status: 404 }));
+    await worker.fetch(jsonRequest("/api/me", "GET"), env, ada);
+    const created = await worker.fetch(jsonRequest("/api/clients", "POST", { label: "Web" }), env, ada);
+    const client = (await created.json()) as { identity: string };
+    await setClientFabricAddress(db, client.identity, `/private/${client.identity.toLowerCase()}`);
+    const place = await worker.fetch(
+      jsonRequest(
+        "/api/calls/place",
+        "POST",
+        { to: "+15555551999", from: "+15555550199" },
+        { "X-OpenLine-Client": client.identity },
+      ),
+      env,
+      ada,
+    );
+    expect(place.status).toBe(404);
+    expect(await place.json()).toMatchObject({
+      error: "The requested resource was not found",
+      code: "20404",
+    });
+  });
+});

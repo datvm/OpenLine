@@ -55,7 +55,11 @@ export async function requireOutboundFrom(env: Env, from: string | undefined): P
   if (!trimmed) {
     const fallback = await resolveDefaultFrom(env);
     if (!fallback) {
-      return { ok: false, error: "No household number is configured.", status: 400 };
+      return {
+        ok: false,
+        error: "No From number is configured. Open Settings, Admin Config, Provider, save credentials, and load numbers from your carrier.",
+        status: 400,
+      };
     }
     return { ok: true, from: fallback };
   }

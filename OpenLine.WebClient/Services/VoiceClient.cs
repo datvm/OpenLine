@@ -25,6 +25,14 @@ public sealed class VoiceClient : IAsyncDisposable
     public string? LastError { get; private set; }
     public DateTimeOffset? ConnectedAt { get; private set; }
 
+    public void ClearError()
+    {
+        if (LastError is null)
+            return;
+        LastError = null;
+        Notify();
+    }
+
     public event Action? Changed;
 
     public async Task InitAsync(string token, string identity, string? provider = null)

@@ -406,6 +406,25 @@ async function handleApi(
       return json(request, toOperatorPublic(rawEnv, await loadOperatorState(rawEnv, { fresh: true })));
     }
 
+    if (method === "GET" && path === "/api/operator/phone-numbers") {
+      if (!isOwner(user)) {
+        return json(request, { error: "Owner only." }, 403);
+      }
+      const tel = fromEnv(env);
+      const listed = await tel.listIncomingNumbers();
+      if (!listed.ok) {
+        return json(request, { error: listed.error, code: listed.code }, listed.status);
+      }
+      return json(request, {
+        provider: tel.id,
+        numbers: listed.numbers.map((row) => ({
+          e164: row.e164,
+          label: row.label,
+          sid: row.sid,
+        })),
+      });
+    }
+
     if (method === "GET" && path === "/api/numbers") {
       const numbers = await ensureNumbers(env);
       const fallback = numbers.find((row) => row.is_default) ?? numbers[0];
@@ -593,6 +612,9 @@ async function handleApi(
         from.from,
         `${tel.publicOrigin(request)}${tel.webhookPrefix}/sms/status`,
       );
+      if (!sent.ok && (sent.status === 503 || sent.status === 502)) {
+        return json(request, { error: sent.error, code: sent.code }, sent.status);
+      }
       const createdAt = nowIso();
       const conversation = await upsertConversation(env.DB, to, createdAt, text, { markRead: true });
       const message = {
@@ -610,7 +632,10 @@ async function handleApi(
         updated_at: createdAt,
       };
       await insertMessage(env.DB, message);
-      return json(request, toMessage(message), 201);
+      const payload = sent.ok
+        ? toMessage(message)
+        : { ...toMessage(message), error: sent.error, code: sent.code };
+      return json(request, payload, 201);
     }
 
     if (method === "GET" && path === "/api/calls") {
@@ -669,7 +694,7 @@ async function handleApi(
         Timeout: "60",
       });
       if (!created.ok) {
-        return json(request, { error: "Could not place the call." }, 502);
+        return json(request, { error: created.error, code: created.code }, created.status);
       }
       const now = nowIso();
       await insertCall(env.DB, {

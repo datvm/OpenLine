@@ -45,7 +45,7 @@ This repo is a self-host template, not a hosted product. The full procedure for 
 1. Create D1 (`npx wrangler d1 create openline`), paste its id into `wrangler.jsonc`, and apply the schema (`npx wrangler d1 migrations apply openline --remote`; one migration, `0001_initial.sql`, on an empty database).
 2. Create the Access login application and the webhook Bypass application. Put the login app's AUD in `wrangler.jsonc` `POLICY_AUD` and your team in `TEAM_DOMAIN`. Those are the only committed vars.
 3. Deploy the Worker, set its one required secret (`openssl rand -base64 32 | npx wrangler secret put OPERATOR_SECRET_KEY`), and publish the Blazor `wwwroot` to a Cloudflare Pages project on the same hostname.
-4. Sign in first: the first web login becomes household owner (`users.role`; Access has no Owner claim). Then fill **Settings → Operator settings** (provider, Twilio/SignalWire keys, VAPID, Gemini, public origin). That config lives in D1, secrets encrypted with `OPERATOR_SECRET_KEY`. Android has no operator UI.
+4. Sign in first: the first web login becomes household owner (`users.role`; Access has no Owner claim). Then fill **Settings → Admin Config** (provider credentials, then load numbers from the carrier; VAPID; Gemini; public origin). That config lives in D1, secrets encrypted with `OPERATOR_SECRET_KEY`. Android has no operator UI.
 5. Put carrier voice and SMS webhooks on `https://your-worker.workers.dev/twilio/...` or `/signalwire/...` until Access bypass for that prefix is proven on your custom domain, then switch them to `https://your-domain.example/...`. Do not mix Twilio and SignalWire numbers in one household.
 
 Deploy steps, secrets, and webhook paths are in the [Worker README](OpenLine.Worker/README.md).

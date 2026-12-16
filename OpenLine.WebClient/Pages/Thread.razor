@@ -43,7 +43,7 @@
 </div>
 <form class="compose" @onsubmit="SendAsync" @onsubmit:preventDefault>
     <label class="sr-only" for="compose-body">Message</label>
-    <textarea id="compose-body" rows="2" @bind="_body" placeholder="Message"></textarea>
+    <textarea id="compose-body" rows="2" @bind="_body" @bind:event="oninput" placeholder="Message"></textarea>
     <button type="submit" class="btn primary" disabled="@(!CanSend)">Send</button>
 </form>
 @if (!string.IsNullOrEmpty(_error))
@@ -126,6 +126,8 @@
             _error = State.ActionError ?? "Could not send.";
             return;
         }
+        if (!string.IsNullOrEmpty(State.ActionError))
+            _error = State.ActionError;
 
         _body = "";
         Refresh();
