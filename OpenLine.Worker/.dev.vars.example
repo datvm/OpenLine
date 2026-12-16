@@ -17,7 +17,7 @@ TWILIO_PHONE_NUMBER=
 TWILIO_PUBLIC_ORIGIN=
 # CR… from Twilio Voice Push Credentials (FCM). Required for the Android client; the browser ignores it.
 TWILIO_PUSH_CREDENTIAL_SID=
-# Client google-services.json for package com.openline.phone. Prefer Admin Config; phones pull it from GET /api/me.
+# Client google-services.json for package com.lukevo.openline. Prefer Admin Config; phones pull it from GET /api/me.
 FIREBASE_GOOGLE_SERVICES_JSON=
 # SignalWire Compatibility (only needed when the provider is signalwire).
 SIGNALWIRE_SPACE=

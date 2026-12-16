@@ -42,7 +42,7 @@ Twilio delivers the media-leg `CallInvite` only through FCM, and only if the voi
 
 Do **not** put `google-services.json` in the APK. An owner pastes it in web **Settings → Admin Config** (Twilio). The phone pulls the client fields from `GET /api/me` after sign-in and initializes Firebase at runtime. Two different JSON files:
 
-1. In Firebase, add an Android app with package `com.openline.phone` and download **google-services.json**. Paste that client file into Admin Config. SMS and history work without it; Answer will not claim a call this phone cannot register for audio.
+1. In Firebase, add an Android app with package `com.lukevo.openline` and download **google-services.json**. Paste that client file into Admin Config. SMS and history work without it; Answer will not claim a call this phone cannot register for audio.
 2. In Firebase Project settings → Service accounts, generate a new private key (JSON). That is the FCM v1 credential, **not** `google-services.json`.
 3. In the Twilio console, open **Voice → Manage → Push credentials**, create an **FCM** credential, and upload that service-account JSON. Copy the Credential SID (`CRxxxxxxxx`).
 4. Put the SID in Admin Config as **Push credential SID** (or pin `TWILIO_PUSH_CREDENTIAL_SID` on the Worker). The browser ignores it.

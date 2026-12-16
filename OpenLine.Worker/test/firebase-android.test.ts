@@ -23,7 +23,7 @@ const SAMPLE = {
     {
       client_info: {
         mobilesdk_app_id: "1:123456789012:android:phone",
-        android_client_info: { package_name: "com.openline.phone" },
+        android_client_info: { package_name: "com.lukevo.openline" },
       },
       api_key: [{ current_key: "AIzaSyOpenLine" }],
     },
@@ -67,7 +67,7 @@ function jsonRequest(path: string, method: string, body?: unknown): Request {
 }
 
 describe("parseGoogleServicesJson", () => {
-  it("picks the Android client for com.openline.phone", () => {
+  it("picks the Android client for com.lukevo.openline", () => {
     const parsed = parseGoogleServicesJson(JSON.stringify(SAMPLE));
     expect(parsed).toEqual({
       ok: true,
@@ -89,7 +89,7 @@ describe("parseGoogleServicesJson", () => {
     );
     expect(parsed.ok).toBe(false);
     if (!parsed.ok) {
-      expect(parsed.error).toMatch(/com\.openline\.phone/);
+      expect(parsed.error).toMatch(/com\.lukevo\.openline/);
     }
   });
 
