@@ -669,3 +669,65 @@ describe("join-device and stored provider", () => {
   });
 });
 
+describe("fetchRecording follows Twilio media redirects", () => {
+  const recordingSid = "REc7735a9dd7146450e08ddfe97d02afa9";
+  const apiUrl = `https://api.twilio.com/2010-04-01/Accounts/ACtest/Recordings/${recordingSid}`;
+  const mp3Url = `${apiUrl}.mp3`;
+  const cdnUrl = `https://media.twilio.com/media/${recordingSid}.mp3`;
+  const mp3 = new Uint8Array([0xff, 0xfb, 0x90, 0x00, 0x01, 0x02]);
+
+  it("follows a 307 to the media host without forwarding Basic auth", async () => {
+    const env = testEnv(createMemoryD1());
+    const original = globalThis.fetch;
+    const hops: { url: string; redirect?: RequestInit["redirect"]; authorization: string | null }[] = [];
+    globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      const authorization = new Headers(init?.headers).get("authorization");
+      hops.push({ url, redirect: init?.redirect, authorization });
+      if (url === mp3Url) {
+        expect(init?.redirect).toBe("manual");
+        expect(authorization).toBe(`Basic ${btoa("ACtest:twilio-token")}`);
+        return new Response(null, { status: 307, headers: { Location: cdnUrl } });
+      }
+      if (url === cdnUrl) {
+        expect(authorization).toBeNull();
+        return new Response(mp3, { status: 200, headers: { "content-type": "audio/mpeg" } });
+      }
+      throw new Error(`unexpected fetch ${url}`);
+    };
+    try {
+      const media = await twilioProvider(env).fetchRecording(apiUrl);
+      expect(media).not.toBeNull();
+      expect(media!.ok).toBe(true);
+      expect(new Uint8Array(await media!.arrayBuffer())).toEqual(mp3);
+      expect(hops.map((h) => h.url)).toEqual([mp3Url, cdnUrl]);
+    } finally {
+      globalThis.fetch = original;
+    }
+  });
+
+  it("does not throw when Twilio redirects (redirect: error would 502)", async () => {
+    const env = testEnv(createMemoryD1());
+    const original = globalThis.fetch;
+    globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (init?.redirect === "error") {
+        throw new TypeError("The response is a redirect, but redirect mode is 'error'");
+      }
+      if (url === mp3Url) {
+        return new Response(null, { status: 307, headers: { Location: cdnUrl } });
+      }
+      if (url === cdnUrl) {
+        return new Response(mp3, { status: 200, headers: { "content-type": "audio/mpeg" } });
+      }
+      throw new Error(`unexpected fetch ${url}`);
+    };
+    try {
+      const media = await twilioProvider(env).fetchRecording(apiUrl);
+      expect(media?.ok).toBe(true);
+    } finally {
+      globalThis.fetch = original;
+    }
+  });
+});
+

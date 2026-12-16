@@ -669,6 +669,30 @@ async function sendCompatibilitySms(
   };
 }
 
+function isRedirectStatus(status: number): boolean {
+  return status === 301 || status === 302 || status === 303 || status === 307 || status === 308;
+}
+
+function recordingFetchFailed(
+  label: string,
+  extra: { url: string; status?: number; error?: string },
+): null {
+  console.error(
+    JSON.stringify({
+      message: `${label} recording fetch failed`,
+      url: extra.url.slice(0, 200),
+      ...(extra.status != null ? { status: extra.status } : {}),
+      ...(extra.error ? { error: extra.error.slice(0, 300) } : {}),
+    }),
+  );
+  return null;
+}
+
+/**
+ * Twilio/SignalWire recording media URLs 307/302 to a CDN or S3. `redirect: "error"`
+ * throws on that hop (production 502). Do not forward Basic auth to the Location —
+ * S3 rejects it. The webhook RecordingUrl is already host-allowlisted.
+ */
 async function fetchRecordingMedia(
   recordingUrl: string,
   basic: string | null,
@@ -689,28 +713,36 @@ async function fetchRecordingMedia(
   const mediaUrl = recordingUrl.endsWith(".mp3") ? recordingUrl : `${recordingUrl}.mp3`;
   let media: Response;
   try {
-    media = await fetch(mediaUrl, {
+    const first = await fetch(mediaUrl, {
       headers: { Authorization: `Basic ${basic}` },
-      redirect: "error",
+      redirect: "manual",
     });
-  } catch {
-    console.error(
-      JSON.stringify({
-        message: `${label} recording fetch failed`,
-        url: mediaUrl.slice(0, 200),
-      }),
-    );
-    return null;
+    if (isRedirectStatus(first.status)) {
+      const location = first.headers.get("Location");
+      if (!location) {
+        return recordingFetchFailed(label, { url: mediaUrl, status: first.status });
+      }
+      let next: URL;
+      try {
+        next = new URL(location, mediaUrl);
+      } catch {
+        return recordingFetchFailed(label, { url: mediaUrl, status: first.status, error: "invalid Location" });
+      }
+      if (next.protocol !== "https:") {
+        return recordingFetchFailed(label, { url: next.toString(), status: first.status, error: "insecure redirect" });
+      }
+      media = await fetch(next.toString(), { redirect: "follow" });
+    } else {
+      media = first;
+    }
+  } catch (error) {
+    return recordingFetchFailed(label, {
+      url: mediaUrl,
+      error: error instanceof Error ? error.message : String(error),
+    });
   }
   if (!media.ok) {
-    console.error(
-      JSON.stringify({
-        message: `${label} recording fetch failed`,
-        status: media.status,
-        url: mediaUrl.slice(0, 200),
-      }),
-    );
-    return null;
+    return recordingFetchFailed(label, { url: mediaUrl, status: media.status });
   }
   return media;
 }
