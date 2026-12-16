@@ -1,17 +1,3 @@
 <Solution>
-  <Folder Name="/OpenLine.Worker/">
-    <File Path="OpenLine.Worker/README.md" />
-    <File Path="OpenLine.Worker/package.json" />
-    <File Path="OpenLine.Worker/wrangler.jsonc" />
-    <File Path="OpenLine.Worker/tsconfig.json" />
-    <File Path="OpenLine.Worker/migrations/0001_init.sql" />
-    <File Path="OpenLine.Worker/src/index.ts" />
-    <File Path="OpenLine.Worker/src/auth.ts" />
-    <File Path="OpenLine.Worker/src/twilio.ts" />
-    <File Path="OpenLine.Worker/src/db.ts" />
-    <File Path="OpenLine.Worker/src/push.ts" />
-    <File Path="OpenLine.Worker/src/voice-token.ts" />
-    <File Path="OpenLine.Worker/worker-configuration.d.ts" />
-  </Folder>
   <Project Path="OpenLine.WebClient/OpenLine.WebClient.csproj" />
 </Solution>

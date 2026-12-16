@@ -431,6 +431,7 @@ FodyWeavers.xsd
 !**/.dev.vars.example
 
 # Android
+OpenLine.Android/.idea/
 OpenLine.Android/.gradle/
 OpenLine.Android/**/build/
 OpenLine.Android/local.properties
