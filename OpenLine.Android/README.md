@@ -54,6 +54,8 @@ For local `wrangler dev`, put the same name in `.dev.vars`. Rebuild the app afte
 
 ## Build
 
+Open the **OpenLine.Android** folder in Android Studio (not the repository root). The Gradle project lives here; opening the repo root has no `:app:assembleDebug` task.
+
 Android Studio, or:
 
 ```bash
