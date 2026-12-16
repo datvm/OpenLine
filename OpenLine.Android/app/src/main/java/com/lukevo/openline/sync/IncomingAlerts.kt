@@ -11,6 +11,7 @@ import android.media.RingtoneManager
 import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
+import androidx.core.app.Person
 import com.lukevo.openline.R
 import com.lukevo.openline.data.PhoneFormat
 import com.lukevo.openline.ui.IncomingCallActivity
@@ -25,12 +26,16 @@ object IncomingAlerts {
 
     private var ringtone: Ringtone? = null
 
-    fun show(context: Context, sid: String, from: String?) {
+    fun show(context: Context, sid: String, from: String?, telecom: Boolean = false) {
         if (sid.isBlank()) return
         val app = context.applicationContext
         ensureChannel(app)
         val title = PhoneFormat.phone(from)
-        val notification = NotificationCompat.Builder(app, CHANNEL_ID)
+        val caller = Person.Builder()
+            .setName(title.ifBlank { "Incoming call" })
+            .setImportant(true)
+            .build()
+        val builder = NotificationCompat.Builder(app, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_call)
             .setContentTitle(title)
             .setContentText("Incoming call")
@@ -41,12 +46,23 @@ object IncomingAlerts {
             .setAutoCancel(false)
             .setFullScreenIntent(pending(app, sid, from, null, 1), true)
             .setContentIntent(pending(app, sid, from, null, 1))
-            .addAction(0, "Answer", pending(app, sid, from, "answer", 2))
-            .addAction(0, "End", pending(app, sid, from, "decline", 3))
-            .addAction(0, "Voicemail", pending(app, sid, from, "voicemail", 4))
-            .build()
-        NotificationManagerCompat.from(app).notify(CALL_ID, notification)
-        startRing(app)
+        if (Build.VERSION.SDK_INT >= 31) {
+            builder.setStyle(
+                NotificationCompat.CallStyle.forIncomingCall(
+                    caller,
+                    pending(app, sid, from, "decline", 3),
+                    pending(app, sid, from, "answer", 2),
+                ),
+            )
+            builder.addAction(0, "Voicemail", pending(app, sid, from, "voicemail", 4))
+        } else {
+            builder
+                .addAction(0, "Answer", pending(app, sid, from, "answer", 2))
+                .addAction(0, "End", pending(app, sid, from, "decline", 3))
+                .addAction(0, "Voicemail", pending(app, sid, from, "voicemail", 4))
+        }
+        NotificationManagerCompat.from(app).notify(CALL_ID, builder.build())
+        if (!telecom) startRing(app)
         try {
             app.startActivity(activityIntent(app, sid, from, null))
         } catch (_: Exception) {

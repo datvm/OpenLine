@@ -61,6 +61,7 @@ import com.lukevo.openline.data.HouseholdCall
 import com.lukevo.openline.data.MeUpdate
 import com.lukevo.openline.data.PhoneFormat
 import com.lukevo.openline.sync.OpenLineRepository
+import com.lukevo.openline.telecom.TelecomBridge
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -580,6 +581,9 @@ private fun SettingsScreen(repo: OpenLineRepository, signedIn: Boolean, modifier
                     repo.setListening(it)
                 }
                 TextButton(onClick = { openFullScreenSettings(context) }) { Text("Allow full-screen incoming calls") }
+                TextButton(onClick = { TelecomBridge.openAccountSettings(context) }) {
+                    Text("Show incoming calls in the phone app")
+                }
                 TextButton(onClick = { openBatterySettings(context) }) { Text("Allow background activity") }
                 if (me?.provider.equals("signalwire", ignoreCase = true)) {
                     Text(

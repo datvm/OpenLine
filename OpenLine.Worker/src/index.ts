@@ -78,6 +78,8 @@ import {
   handleRecording,
   handleSmsStatus,
   handleVoiceStatus,
+  handleVoicemail,
+  handleVoicemailComplete,
   parseFormParams,
   sendSms,
 } from "./twilio";
@@ -245,6 +247,10 @@ async function handleTelephony(
       return handleVoiceStatus(request, env, ctx, params);
     case "/voice/relay-action":
       return handleRelayAction(env, ctx, params);
+    case "/voice/voicemail":
+      return handleVoicemail(request, env, params);
+    case "/voice/voicemail-complete":
+      return handleVoicemailComplete(request, env, params);
     case "/voice/recording":
       return handleRecording(request, env, ctx, params);
     case "/voice/outbound":

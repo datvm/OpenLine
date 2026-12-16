@@ -11,12 +11,13 @@ class OpenLineConnectionService : ConnectionService() {
         connectionManagerPhoneAccount: PhoneAccountHandle?,
         request: ConnectionRequest,
     ): Connection {
-        val sid = request.extras?.getString(TelecomBridge.EXTRA_SID).orEmpty()
-        val from = request.address?.schemeSpecificPart?.takeIf { it.isNotBlank() && it != "unknown" }.orEmpty()
+        val extras = request.extras
+        val sid = extras?.getString(TelecomBridge.EXTRA_SID).orEmpty()
+        val from = request.address?.schemeSpecificPart
+            ?.takeIf { it.isNotBlank() && it != "unknown" }
+            ?: extras?.getString(TelecomBridge.EXTRA_FROM).orEmpty()
         val connection = OpenLineConnection(sid, from).apply {
-            connectionProperties = Connection.PROPERTY_SELF_MANAGED
             setAddress(request.address, TelecomManager.PRESENTATION_ALLOWED)
-            audioModeIsVoip = true
             setInitializing()
             setRinging()
         }
@@ -28,8 +29,10 @@ class OpenLineConnectionService : ConnectionService() {
         connectionManagerPhoneAccount: PhoneAccountHandle?,
         request: ConnectionRequest?,
     ) {
-        val sid = request?.extras?.getString(TelecomBridge.EXTRA_SID).orEmpty()
+        val extras = request?.extras
+        val sid = extras?.getString(TelecomBridge.EXTRA_SID).orEmpty()
         val from = request?.address?.schemeSpecificPart
+            ?: extras?.getString(TelecomBridge.EXTRA_FROM)
         TelecomBridge.onCreateFailed(sid, from)
     }
 }

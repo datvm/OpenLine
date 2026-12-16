@@ -3,10 +3,12 @@ package com.lukevo.openline.sync
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
+import android.media.AudioAttributes
 import android.media.MediaPlayer
 import android.net.Uri
 import android.os.Build
 import android.telecom.DisconnectCause
+import java.io.FileInputStream
 import androidx.core.content.ContextCompat
 import com.lukevo.openline.OpenLineApp
 import com.lukevo.openline.data.AppLogin
@@ -48,8 +50,10 @@ class OpenLineRepository(private val app: Context) {
     private val voicemails = linkedMapOf<String, Voicemail>()
     private val syncGate = Mutex()
     private var player: MediaPlayer? = null
+    private var playerStream: FileInputStream? = null
     private var lastRingSid: String? = null
     private var ending = false
+    private var dismissedSids = mutableSetOf<String>()
 
     private val _me = MutableStateFlow<Me?>(null)
     private val _callList = MutableStateFlow<List<HouseholdCall>>(emptyList())
@@ -92,6 +96,7 @@ class OpenLineRepository(private val app: Context) {
             }
             refreshIncoming()
         }
+        runCatching { TelecomBridge.prepare(app) }
         if (session.hasAccess()) {
             scope.launch {
                 val profile = withContext(Dispatchers.IO) { api.getMe() }
@@ -262,7 +267,7 @@ class OpenLineRepository(private val app: Context) {
         _unreachable.value = false
         payload.conversations.orEmpty().forEach { conversations[it.id] = it }
         payload.messages.orEmpty().forEach { messages[it.id] = it }
-        payload.calls.orEmpty().forEach { if (it.id.isNotBlank()) calls[it.id] = it }
+        payload.calls.orEmpty().forEach { mergeCall(it) }
         payload.voicemails.orEmpty().forEach { voicemails[it.id] = it }
         publishLists()
         if (!payload.serverTime.isNullOrBlank()) session.since = payload.serverTime
@@ -292,6 +297,7 @@ class OpenLineRepository(private val app: Context) {
             voice.armAutoAccept()
             when (val result = api.answer(sid)) {
                 is CallActionResult.Ok -> {
+                    mergeCall(result.call)
                     _claimedSid.value = sid
                     TelecomBridge.markActive()
                     IncomingAlerts.stop(app)
@@ -300,7 +306,7 @@ class OpenLineRepository(private val app: Context) {
                 is CallActionResult.Conflict -> {
                     voice.disarmAndRejectPending()
                     _banner.value = result.answeredByEmail?.let { "Answered by $it" } ?: result.error
-                    dismissIncoming()
+                    dismissIncoming(sid)
                     syncOnce()
                 }
                 is CallActionResult.Failed -> {
@@ -320,9 +326,15 @@ class OpenLineRepository(private val app: Context) {
             voice.disarmAndRejectPending()
             when (val result = api.hangup(sid)) {
                 is CallActionResult.Failed -> _banner.value = result.error
+                is CallActionResult.Ok -> {
+                    mergeCall(result.call)
+                    _banner.value = null
+                    dismissIncoming(sid)
+                    syncOnce()
+                }
                 else -> {
                     _banner.value = null
-                    dismissIncoming()
+                    dismissIncoming(sid)
                     syncOnce()
                 }
             }
@@ -338,9 +350,15 @@ class OpenLineRepository(private val app: Context) {
             voice.disarmAndRejectPending()
             when (val result = api.voicemail(sid)) {
                 is CallActionResult.Failed -> _banner.value = result.error
+                is CallActionResult.Ok -> {
+                    mergeCall(result.call)
+                    _banner.value = "Sent to voicemail."
+                    dismissIncoming(sid)
+                    syncOnce()
+                }
                 else -> {
-                    _banner.value = "Sending to voicemail…"
-                    dismissIncoming()
+                    _banner.value = "Sent to voicemail."
+                    dismissIncoming(sid)
                     syncOnce()
                 }
             }
@@ -472,25 +490,58 @@ class OpenLineRepository(private val app: Context) {
             return@withContext
         }
         val file = api.downloadVoicemail(id)
-        if (file == null) {
+        if (file == null || !file.exists() || file.length() == 0L) {
             _banner.value = api.lastError ?: "Could not play voicemail."
             return@withContext
         }
         withContext(Dispatchers.Main) {
             stopPlayer()
-            val media = MediaPlayer()
-            media.setDataSource(file.absolutePath)
-            media.setOnCompletionListener {
-                if (player == it) {
-                    player = null
-                    _playing.value = null
+            try {
+                val stream = FileInputStream(file)
+                val media = MediaPlayer()
+                media.setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                        .build(),
+                )
+                // App-private cache paths crash native setDataSource(String) on some devices.
+                media.setDataSource(stream.fd)
+                media.setOnCompletionListener { ended ->
+                    if (player === ended) {
+                        closePlayer()
+                    } else {
+                        ended.reset()
+                        ended.release()
+                    }
                 }
-                it.release()
+                media.setOnErrorListener { ended, _, _ ->
+                    if (player === ended) {
+                        closePlayer()
+                    } else {
+                        runCatching {
+                            ended.reset()
+                            ended.release()
+                        }
+                    }
+                    _banner.value = "Could not play voicemail."
+                    true
+                }
+                media.setOnPreparedListener { ready ->
+                    runCatching { ready.start() }
+                        .onFailure {
+                            _banner.value = "Could not play voicemail."
+                            if (player === ready) closePlayer()
+                        }
+                }
+                playerStream = stream
+                player = media
+                _playing.value = id
+                media.prepareAsync()
+            } catch (_: Exception) {
+                closePlayer()
+                _banner.value = "Could not play voicemail."
             }
-            media.prepare()
-            media.start()
-            player = media
-            _playing.value = id
         }
     }
 
@@ -499,7 +550,16 @@ class OpenLineRepository(private val app: Context) {
             .filter { it.conversationId == conversationId }
             .sortedBy { it.createdAt.orEmpty() }
 
-    private fun dismissIncoming() {
+    private fun mergeCall(call: HouseholdCall?) {
+        if (call == null || call.id.isBlank()) return
+        val previous = calls[call.id]
+        if (previous != null && isEndedOrVoicemail(previous.status) && isRinging(call)) return
+        calls[call.id] = call
+        publishLists()
+    }
+
+    private fun dismissIncoming(sid: String? = null) {
+        if (!sid.isNullOrBlank()) dismissedSids.add(sid)
         _claimedSid.value = null
         _incoming.value = null
         lastRingSid = null
@@ -508,7 +568,7 @@ class OpenLineRepository(private val app: Context) {
 
     private fun refreshIncoming() {
         val identity = session.clientIdentity
-        val ringing = _callList.value.firstOrNull { isRinging(it) }
+        val ringing = _callList.value.firstOrNull { isRinging(it) && it.twilioCallSid !in dismissedSids }
         _incoming.value = ringing
         if (ringing != null) {
             if (ringing.twilioCallSid != lastRingSid) {
@@ -516,6 +576,10 @@ class OpenLineRepository(private val app: Context) {
                 TelecomBridge.showIncoming(app, ringing.twilioCallSid, ringing.fromE164)
             }
             return
+        }
+        dismissedSids.removeAll { sid ->
+            val call = _callList.value.firstOrNull { it.twilioCallSid == sid }
+            call == null || isEndedOrVoicemail(call.status)
         }
         val claimed = _claimedSid.value
         val live = voice.ui.value
@@ -542,6 +606,12 @@ class OpenLineRepository(private val app: Context) {
     private fun isRinging(call: HouseholdCall): Boolean =
         PhoneFormat.isInbound(call.direction) && (call.status == "ringing" || call.status == "queued")
 
+    private fun isEndedOrVoicemail(status: String?): Boolean {
+        val value = status.orEmpty().lowercase()
+        return value == "voicemail" || value == "completed" || value == "canceled" ||
+            value == "cancelled" || value == "no-answer"
+    }
+
     private fun publishLists() {
         _callList.value = calls.values.sortedByDescending { it.startedAt ?: it.updatedAt ?: "" }
         _conversationList.value = conversations.values.sortedByDescending { it.lastMessageAt.orEmpty() }
@@ -550,8 +620,21 @@ class OpenLineRepository(private val app: Context) {
     }
 
     private fun stopPlayer() {
-        player?.release()
+        closePlayer()
+    }
+
+    private fun closePlayer() {
+        val media = player
         player = null
         _playing.value = null
+        if (media != null) {
+            runCatching {
+                if (media.isPlaying) media.stop()
+                media.reset()
+                media.release()
+            }
+        }
+        runCatching { playerStream?.close() }
+        playerStream = null
     }
 }
