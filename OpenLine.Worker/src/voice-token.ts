@@ -1,11 +1,15 @@
 import { getClientByIdentity, setClientFabricAddress, touchClient, nowIso } from "./db";
+import { androidFirebaseClient, type AndroidFirebaseClient } from "./firebase-android";
 import { fromEnv, isFabricAddress, type ProviderId } from "./telephony";
 
 export async function issueVoiceToken(
   env: Env,
   userEmail: string,
   identity: string,
-): Promise<{ token: string; identity: string; ttlSec: number; provider: ProviderId } | Response> {
+): Promise<
+  | { token: string; identity: string; ttlSec: number; provider: ProviderId; firebase: AndroidFirebaseClient | null }
+  | Response
+> {
   const trimmed = identity.trim();
   if (!trimmed) {
     return Response.json({ error: "identity is required" }, { status: 400 });
@@ -34,5 +38,6 @@ export async function issueVoiceToken(
     identity: client.identity,
     ttlSec: issued.ttlSec,
     provider: issued.provider,
+    firebase: androidFirebaseClient(env),
   };
 }

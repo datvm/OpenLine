@@ -114,7 +114,7 @@ class TwilioVoiceMedia(
             publish(
                 currentUi().copy(
                     registered = false,
-                    error = "Add google-services.json from the Firebase project Twilio uses, then rebuild.",
+                    error = "An owner needs to paste google-services.json in web Settings → Admin Config.",
                 ),
             )
             return false

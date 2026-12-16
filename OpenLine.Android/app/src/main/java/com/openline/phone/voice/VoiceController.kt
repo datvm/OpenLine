@@ -1,7 +1,9 @@
 package com.openline.phone.voice
 
 import android.content.Context
+import com.openline.phone.OpenLineApp
 import com.openline.phone.data.OpenLineApi
+import com.openline.phone.data.isComplete
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.sync.Mutex
@@ -64,6 +66,9 @@ class VoiceController(
         if (issued == null || issued.token.isBlank()) {
             publish(_ui.value.copy(registered = false, error = api.lastError ?: "Could not get a voice token."))
             return false
+        }
+        if (issued.firebase.isComplete()) {
+            OpenLineApp.instance.applyFirebase(issued.firebase)
         }
         val next = if (issued.provider.equals("signalwire", ignoreCase = true)) "signalwire" else "twilio"
         if (next != provider) {

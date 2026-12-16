@@ -589,7 +589,7 @@ private fun SettingsScreen(repo: OpenLineRepository, signedIn: Boolean, modifier
                     )
                 } else if (!com.openline.phone.OpenLineApp.instance.firebaseReady) {
                     Text(
-                        "Audio after Answer needs google-services.json from the Firebase project registered in Twilio.",
+                        "Audio after Answer needs google-services.json from web Settings → Admin Config (Twilio).",
                         modifier = Modifier.padding(20.dp),
                         color = androidx.compose.material3.MaterialTheme.colorScheme.secondary,
                     )

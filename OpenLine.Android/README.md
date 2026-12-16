@@ -36,21 +36,18 @@ End call while ringing is `POST /api/calls/:sid/hangup`. Voicemail is `POST /api
 
 ## Firebase and the Twilio push credential
 
-Skip FCM Voice credentials when `TELEPHONY_PROVIDER=signalwire`. SignalWire push is a separate credential if their Client SDK needs it. Keep `google-services.json` for Twilio.
+Skip FCM Voice credentials when `TELEPHONY_PROVIDER=signalwire`. SignalWire push is a separate credential if their Client SDK needs it.
 
 Twilio delivers the media-leg `CallInvite` only through FCM, and only if the voice token's `VoiceGrant` includes `pushCredentialSid`. Without that SID, Answer can claim the call and then the Dial times out with no audio.
 
-1. In Firebase, add an Android app with package `com.openline.phone` and download `google-services.json` into `OpenLine.Android/app/`. The file is gitignored. The project still compiles without it; SMS and history work, and Answer will not claim a call this phone cannot register for audio.
-2. In Firebase Project settings → Service accounts, generate a new private key (JSON). That is the FCM v1 credential.
+Do **not** put `google-services.json` in the APK. An owner pastes it in web **Settings → Admin Config** (Twilio). The phone pulls the client fields from `GET /api/me` after sign-in and initializes Firebase at runtime. Two different JSON files:
+
+1. In Firebase, add an Android app with package `com.openline.phone` and download **google-services.json**. Paste that client file into Admin Config. SMS and history work without it; Answer will not claim a call this phone cannot register for audio.
+2. In Firebase Project settings → Service accounts, generate a new private key (JSON). That is the FCM v1 credential, **not** `google-services.json`.
 3. In the Twilio console, open **Voice → Manage → Push credentials**, create an **FCM** credential, and upload that service-account JSON. Copy the Credential SID (`CRxxxxxxxx`).
-4. Give it to the Worker (the browser ignores it):
+4. Put the SID in Admin Config as **Push credential SID** (or pin `TWILIO_PUSH_CREDENTIAL_SID` on the Worker). The browser ignores it.
 
-```bash
-cd OpenLine.Worker
-npx wrangler secret put TWILIO_PUSH_CREDENTIAL_SID
-```
-
-For local `wrangler dev`, put the same name in `.dev.vars`. Rebuild the app after adding `google-services.json`. Allow full-screen intents, the microphone, and unrestricted battery use so a locked phone can ring. The notification and lock-screen Answer actions ask for the microphone before they claim the call.
+Allow full-screen intents, the microphone, and unrestricted battery use so a locked phone can ring. The notification and lock-screen Answer actions ask for the microphone before they claim the call.
 
 ## Build
 

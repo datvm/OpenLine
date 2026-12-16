@@ -81,6 +81,7 @@ A Worker variable or secret with the same name **overrides** D1 and shows as rea
 | `TWILIO_TWIML_APP_SID` | TwiML App SID (`APxxxxxxxx`) whose Voice URL is `/twilio/voice/outbound` |
 | `TWILIO_PHONE_NUMBER` | E.164 bootstrap default while the provider is Twilio if the `numbers` table is empty |
 | `TWILIO_PUSH_CREDENTIAL_SID` | Twilio Push Credential SID (`CRxxxxxxxx`) for Android FCM CallInvites. Optional for the browser. |
+| `FIREBASE_GOOGLE_SERVICES_JSON` | Client `google-services.json` for Android package `com.openline.phone`. Paste in Admin Config; phones pull it from `GET /api/me`. Not the Firebase service-account JSON uploaded to Twilio. |
 | `TWILIO_PUBLIC_ORIGIN` | Origin for Twilio action/status URLs. Use the workers.dev origin until the custom-domain bypass is proven. Empty means the request's own origin. |
 | `SIGNALWIRE_SPACE` | Space subdomain, e.g. `example` → `example.signalwire.com` |
 | `SIGNALWIRE_PROJECT_ID` | Compatibility AccountSid / Project ID |
@@ -328,7 +329,7 @@ From an empty Cloudflare account (no D1, R2, Worker, Pages project, or Access ap
    ```
    Then Pages → the project → **Custom domains** → add your custom hostname. Worker `routes` on that hostname still take `/api`, `/twilio`, `/signalwire`, and `/login`.
 8. **Claim owner.** Open `https://your-domain.example`, sign in, and confirm Settings shows **Role: Owner**. Only then add household members to the Access Allow policy.
-9. **Admin Config.** As owner, open Settings → Admin Config: pick the provider, save that carrier’s SIDs and secrets, public origin (`https://your-worker.workers.dev` until the custom-domain bypass passes), then load numbers from the carrier. Fill VAPID keys (`npx web-push generate-vapid-keys`) and Gemini under the Push and Assistant sub-tabs.
+9. **Admin Config.** As owner, open Settings → Admin Config: pick the provider, save that carrier’s SIDs and secrets, public origin (`https://your-worker.workers.dev` until the custom-domain bypass passes), then load numbers from the carrier. For Twilio Android audio, paste `google-services.json` (package `com.openline.phone`) and the Twilio FCM push credential SID. Fill VAPID keys (`npx web-push generate-vapid-keys`) and Gemini under the Push and Assistant sub-tabs.
 10. **Carrier webhooks** (below) and the curl checks in section 4.
 
 That is the whole Worker configuration: two committed `vars` (`TEAM_DOMAIN`, `POLICY_AUD`) and one secret (`OPERATOR_SECRET_KEY`), plus the optional Android service token. Missing **active-provider** fields return 503 on tokens/SMS/REST/webhooks, not a crash on `/api/me`.

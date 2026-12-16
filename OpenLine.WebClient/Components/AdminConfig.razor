@@ -52,12 +52,24 @@
                                placeholder="@SecretPlaceholder(key)" autocomplete="new-password"
                                disabled="@(fromEnv || State.Operator?.SecretKeyConfigured != true)" />
                     }
+                    else if (field.Multiline)
+                    {
+                        <textarea rows="8" value="@Draft(key)" @onchange="e => _operatorDraft[key] = e.Value?.ToString() ?? string.Empty"
+                                  placeholder="@field.Placeholder" spellcheck="false" disabled="@fromEnv"></textarea>
+                    }
                     else
                     {
                         <input value="@Draft(key)" @onchange="e => _operatorDraft[key] = e.Value?.ToString() ?? string.Empty"
                                placeholder="@field.Placeholder" autocomplete="off" disabled="@fromEnv" />
                     }
                 </label>
+                @if (field.Key == "firebaseGoogleServicesJson")
+                {
+                    <p class="muted">
+                        Paste the client <code>google-services.json</code> for package <code>com.openline.phone</code>.
+                        This is not the Firebase service-account JSON uploaded to Twilio for the push credential.
+                    </p>
+                }
                 @if (fromEnv)
                 {
                     <p class="muted">Set by the Worker environment (<code>@field.EnvName</code>).</p>
@@ -298,7 +310,7 @@ else if (_section == "assistant")
     private string _newOwnerEmail = "";
     private string? _ownersError;
 
-    private sealed record OperatorField(string Key, string EnvName, string Group, string Label, bool Secret = false, string? Placeholder = null);
+    private sealed record OperatorField(string Key, string EnvName, string Group, string Label, bool Secret = false, string? Placeholder = null, bool Multiline = false);
 
     private static readonly OperatorField[] TwilioFields =
     [
@@ -309,6 +321,7 @@ else if (_section == "assistant")
         new("twilioTwimlAppSid", "TWILIO_TWIML_APP_SID", "Twilio", "TwiML App SID", Placeholder: "APxxxxxxxx"),
         new("twilioPublicOrigin", "TWILIO_PUBLIC_ORIGIN", "Twilio", "Public origin", Placeholder: "https://openline.example.workers.dev"),
         new("twilioPushCredentialSid", "TWILIO_PUSH_CREDENTIAL_SID", "Twilio", "Push credential SID", Placeholder: "CRxxxxxxxx"),
+        new("firebaseGoogleServicesJson", "FIREBASE_GOOGLE_SERVICES_JSON", "Twilio", "Android google-services.json", Multiline: true),
     ];
 
     private static readonly OperatorField[] SignalWireFields =

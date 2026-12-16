@@ -15,6 +15,8 @@ interface __BaseEnv_Env {
 	TWILIO_PUBLIC_ORIGIN?: string;
 	/** Twilio Push Credential SID (CR…) so Android FCM can deliver Voice CallInvites. Optional for the browser. */
 	TWILIO_PUSH_CREDENTIAL_SID?: string;
+	/** Client google-services.json for package com.openline.phone. Pasted in Admin Config; not baked into the APK. */
+	FIREBASE_GOOGLE_SERVICES_JSON?: string;
 	TELEPHONY_PROVIDER?: string;
 	SIGNALWIRE_SPACE?: string;
 	SIGNALWIRE_PROJECT_ID?: string;

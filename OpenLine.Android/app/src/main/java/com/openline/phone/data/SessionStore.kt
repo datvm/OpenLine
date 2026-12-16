@@ -48,6 +48,33 @@ class SessionStore(context: Context) {
         get() = prefs.getString(KEY_FROM, null)
         set(value) = edit { if (value.isNullOrBlank()) remove(KEY_FROM) else putString(KEY_FROM, value) }
 
+    fun loadFirebase(): FirebaseClientConfig? {
+        val applicationId = prefs.getString(KEY_FIREBASE_APP_ID, null)
+        val apiKey = prefs.getString(KEY_FIREBASE_API_KEY, null)
+        val projectId = prefs.getString(KEY_FIREBASE_PROJECT, null)
+        val gcmSenderId = prefs.getString(KEY_FIREBASE_SENDER, null)
+        val config = FirebaseClientConfig(applicationId, apiKey, projectId, gcmSenderId)
+        return config.takeIf { it.isComplete() }
+    }
+
+    fun saveFirebase(config: FirebaseClientConfig) {
+        edit {
+            putString(KEY_FIREBASE_APP_ID, config.applicationId)
+            putString(KEY_FIREBASE_API_KEY, config.apiKey)
+            putString(KEY_FIREBASE_PROJECT, config.projectId)
+            putString(KEY_FIREBASE_SENDER, config.gcmSenderId)
+        }
+    }
+
+    fun clearFirebase() {
+        edit {
+            remove(KEY_FIREBASE_APP_ID)
+            remove(KEY_FIREBASE_API_KEY)
+            remove(KEY_FIREBASE_PROJECT)
+            remove(KEY_FIREBASE_SENDER)
+        }
+    }
+
     fun hasAccess(): Boolean =
         appToken.isNotBlank() || (accessClientId.isNotBlank() && accessClientSecret.isNotBlank())
 
@@ -87,6 +114,7 @@ class SessionStore(context: Context) {
         pendingLoginState = ""
         listeningEnabled = false
         since = EPOCH
+        clearFirebase()
         clearDevice()
     }
 
@@ -114,6 +142,10 @@ class SessionStore(context: Context) {
         private const val KEY_SINCE = "since"
         private const val KEY_LISTENING = "listening"
         private const val KEY_FROM = "lastFromE164"
+        private const val KEY_FIREBASE_APP_ID = "firebaseApplicationId"
+        private const val KEY_FIREBASE_API_KEY = "firebaseApiKey"
+        private const val KEY_FIREBASE_PROJECT = "firebaseProjectId"
+        private const val KEY_FIREBASE_SENDER = "firebaseGcmSenderId"
 
         private fun create(context: Context): SharedPreferences {
             val masterKey = MasterKey.Builder(context)

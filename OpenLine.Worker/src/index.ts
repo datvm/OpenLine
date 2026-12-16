@@ -58,6 +58,7 @@ import {
   type UserRole,
   type UserRow,
 } from "./db";
+import { androidFirebaseClient } from "./firebase-android";
 import {
   loadOperatorState,
   parseOperatorPatch,
@@ -189,6 +190,7 @@ async function mePayload(env: Env, user: UserRow) {
     ...toMe(user, holdMusicUrl),
     provider: providerIdOf(env),
     defaultE164: fallback?.e164 ?? null,
+    firebase: androidFirebaseClient(env),
   };
 }
 

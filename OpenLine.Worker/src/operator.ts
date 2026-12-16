@@ -1,4 +1,5 @@
 import { isE164, nowIso } from "./db";
+import { parseGoogleServicesJson } from "./firebase-android";
 
 const FIELDS = {
   telephonyProvider: { env: "TELEPHONY_PROVIDER", secret: false },
@@ -10,6 +11,7 @@ const FIELDS = {
   twilioPhoneNumber: { env: "TWILIO_PHONE_NUMBER", secret: false },
   twilioPublicOrigin: { env: "TWILIO_PUBLIC_ORIGIN", secret: false },
   twilioPushCredentialSid: { env: "TWILIO_PUSH_CREDENTIAL_SID", secret: false },
+  firebaseGoogleServicesJson: { env: "FIREBASE_GOOGLE_SERVICES_JSON", secret: false },
   signalwireSpace: { env: "SIGNALWIRE_SPACE", secret: false },
   signalwireProjectId: { env: "SIGNALWIRE_PROJECT_ID", secret: false },
   signalwireApiToken: { env: "SIGNALWIRE_API_TOKEN", secret: true },
@@ -38,9 +40,15 @@ function isOperatorField(value: string): value is OperatorField {
   return Object.prototype.hasOwnProperty.call(FIELDS, value);
 }
 
+function fieldMaxLen(field: OperatorField): number {
+  return field === "firebaseGoogleServicesJson" ? OPERATOR_JSON_MAX_LEN : OPERATOR_VALUE_MAX_LEN;
+}
+
 /** Webhooks hit D1 for config at most this often per isolate. Other isolates see a save within this window. */
 export const OPERATOR_CACHE_TTL_MS = 30_000;
 export const OPERATOR_VALUE_MAX_LEN = 4096;
+/** google-services.json can include extra iOS/web clients. */
+export const OPERATOR_JSON_MAX_LEN = 32_768;
 /** `openssl rand -base64 32` is 44 characters. */
 export const OPERATOR_SECRET_KEY_MIN_LEN = 32;
 
@@ -295,7 +303,7 @@ export function parseOperatorPatch(body: unknown): { ok: true; patch: OperatorPa
     if (typeof value !== "string") {
       return { ok: false, error: `${field} must be a string.` };
     }
-    if (value.length > OPERATOR_VALUE_MAX_LEN) {
+    if (value.length > fieldMaxLen(field)) {
       return { ok: false, error: `${field} is too long.` };
     }
     patch.set[field] = value;
@@ -368,6 +376,14 @@ export function planOperatorWrites(patch: OperatorPatch): { ok: true; writes: Op
           return origin;
         }
         writes.set(field, origin.value);
+        break;
+      }
+      case "firebaseGoogleServicesJson": {
+        const parsed = parseGoogleServicesJson(value);
+        if (!parsed.ok) {
+          return parsed;
+        }
+        writes.set(field, value);
         break;
       }
       default:

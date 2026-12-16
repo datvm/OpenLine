@@ -10,7 +10,22 @@ data class Me(
     val holdMusicUrl: String? = null,
     val provider: String? = null,
     val defaultE164: String? = null,
+    val firebase: FirebaseClientConfig? = null,
 )
+
+data class FirebaseClientConfig(
+    val applicationId: String? = null,
+    val apiKey: String? = null,
+    val projectId: String? = null,
+    val gcmSenderId: String? = null,
+)
+
+fun FirebaseClientConfig?.isComplete(): Boolean =
+    this != null &&
+        !applicationId.isNullOrBlank() &&
+        !apiKey.isNullOrBlank() &&
+        !projectId.isNullOrBlank() &&
+        !gcmSenderId.isNullOrBlank()
 
 data class HouseholdNumber(
     val e164: String = "",
@@ -116,6 +131,7 @@ data class VoiceToken(
     val identity: String = "",
     val ttlSec: Int = 0,
     val provider: String = "twilio",
+    val firebase: FirebaseClientConfig? = null,
 )
 
 data class ErrorBody(val error: String? = null)

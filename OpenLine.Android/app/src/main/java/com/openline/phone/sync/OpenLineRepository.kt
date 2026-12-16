@@ -8,6 +8,7 @@ import android.net.Uri
 import android.os.Build
 import android.telecom.DisconnectCause
 import androidx.core.content.ContextCompat
+import com.openline.phone.OpenLineApp
 import com.openline.phone.data.AppLogin
 import com.openline.phone.data.CallActionResult
 import com.openline.phone.data.ClientDevice
@@ -95,7 +96,7 @@ class OpenLineRepository(private val app: Context) {
             scope.launch {
                 val profile = withContext(Dispatchers.IO) { api.getMe() }
                 if (profile != null) {
-                    _me.value = profile
+                    applyProfile(profile)
                     _unreachable.value = false
                 } else if (api.lastError != null) {
                     _banner.value = api.lastError
@@ -117,6 +118,11 @@ class OpenLineRepository(private val app: Context) {
 
     fun clearBanner() {
         _banner.value = null
+    }
+
+    private fun applyProfile(profile: Me) {
+        _me.value = profile
+        OpenLineApp.instance.applyFirebase(profile.firebase)
     }
 
     fun beginPasskeyLogin(context: Context, baseUrl: String): Boolean {
@@ -196,7 +202,7 @@ class OpenLineRepository(private val app: Context) {
                     _unreachable.value = api.lastError == "API unreachable"
                     return@withContext
                 }
-                _me.value = profile
+                applyProfile(profile)
                 _unreachable.value = false
                 if (session.clientIdentity.isNullOrBlank()) {
                     val label = "Android · ${Build.MODEL}".take(80)
@@ -403,7 +409,7 @@ class OpenLineRepository(private val app: Context) {
         if (updated == null) {
             _banner.value = api.lastError ?: "Could not save settings."
         } else {
-            _me.value = updated
+            applyProfile(updated)
             _banner.value = "Saved."
         }
     }
