@@ -4,10 +4,11 @@ Cloudflare Worker backend for OpenLine. D1 is the call/message authority. Voicem
 
 ## Prerequisites
 
-- Node.js 20+
+- Node.js 22 (22.13+ for `npm test`)
+- .NET SDK 10.0.x to publish the web client
 - A Cloudflare account on the **Workers Free** plan (D1 + R2 only; no Durable Objects, KV, or Containers)
 - A Twilio account (number + TwiML App) **or** a SignalWire Space (number + Compatibility Application). The default provider is `twilio`. Do not mix both in one household.
-- `npx wrangler login`
+- Wrangler from this package (`npx wrangler` after `npm ci`). Humans: `npx wrangler login`. Production redeploys: `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` instead (section 9).
 
 ```bash
 cd OpenLine.Worker
@@ -46,7 +47,7 @@ Wrangler holds only what must exist before anyone can sign in. Everything else i
 | --- | --- | --- |
 | `TEAM_DOMAIN` | `vars` | `https://<your-team>.cloudflareaccess.com`. JWT issuer + JWKS host. Belongs to the Zero Trust account, so it survives recreating Access applications. |
 | `POLICY_AUD` | `vars` | Audience (AUD) tag of the **OpenLine** login Access application (not a bypass app). Changes whenever that application is recreated. |
-| `OPERATOR_SECRET_KEY` | secret, **required** | 32+ characters. Encrypts the secret operator fields in D1 (AES-256-GCM). Without it, Settings can save public fields but refuses secrets. Changing or losing it makes stored secrets unreadable: Settings lists them and you enter them again. |
+| `OPERATOR_SECRET_KEY` | secret, **required** | 32+ characters. Encrypts the secret operator fields in D1 (AES-256-GCM). Without it, Settings can save public fields but refuses secrets. Changing or losing it makes stored secrets unreadable: Settings lists them and you enter them again. Already set in production and survives `wrangler deploy`. Do not put a new value on a routine deploy. |
 | `ACCESS_CLIENT_ID` / `ACCESS_CLIENT_SECRET` | secret, optional | Household Access **service token** so Android can call `/api` while Access still protects it (Android path A below). Skip if you Bypass `/api*`. |
 
 ```bash
@@ -278,14 +279,16 @@ Create a **Standard API Key** (not Restricted) for Access Tokens. The TwiML App 
 
 ## 6. Pages UI
 
-Host the Blazor UI on Cloudflare Pages. Worker routes on the same hostname handle `/api/*`, `/twilio/*`, and `/signalwire/*` (`routes` in `wrangler.jsonc`). `_redirects` is for Pages SPA fallback only; Worker asset deploys ignore it (`.assetsignore`). The web client loads **one** voice SDK from `GET /api/voice/token` `provider` (Twilio Voice JS or `@signalwire/js`). Audio never enters Blazor WASM.
+Host the Blazor UI on Cloudflare Pages. Worker routes on the same hostname handle `/api/*`, `/twilio/*`, and `/signalwire/*` (`routes` in `wrangler.jsonc`). `_redirects` is for Pages SPA fallback only. Wrangler 4.17x still uploads a root `_redirects` as Worker assets even when it is listed in `.assetsignore`; Cloudflare then rejects the Worker deploy (`Invalid _redirects configuration: Line 10: Infinite loop`). Copy `wwwroot`, delete `_redirects`, and `npx wrangler deploy --assets <copy>`. Pages deploy uses the original `wwwroot` (keep `_redirects`). The web client loads **one** voice SDK from `GET /api/voice/token` `provider` (Twilio Voice JS or `@signalwire/js`). Audio never enters Blazor WASM.
 
 Before each UI deploy:
 
 ```bash
-dotnet publish -c Release --project ../OpenLine.WebClient/OpenLine.WebClient.csproj
+dotnet publish -c Release --project ../OpenLine.WebClient/OpenLine.WebClient.csproj -p:EnableSourceControlManagerQueries=false
 npx wrangler pages deploy ../OpenLine.WebClient/bin/Release/net10.0/publish/wwwroot --project-name YOUR_PAGES_PROJECT
 ```
+
+Worker deploy of the same publish directory (section 8 step 6, section 9): copy `wwwroot`, `rm` `_redirects`, then `npx wrangler deploy --assets <copy>`.
 
 The Worker can also serve the same WASM on `https://your-worker.workers.dev` as a fallback.
 
@@ -305,7 +308,7 @@ The API is at `http://localhost:8787/api/...` with the simulated Access user `de
 
 From an empty Cloudflare account (no D1, R2, Worker, Pages project, or Access applications for OpenLine). The zone (`lukevo.com` in the committed `routes`) and the Zero Trust team must already exist. Run from `OpenLine.Worker` unless noted.
 
-1. **Tools.** `npm ci`, `npx wrangler login`, .NET SDK 10.
+1. **Tools.** Node 22, .NET SDK 10.0.x, `npm ci`, `npx wrangler login`.
 2. **Hostnames.** If you are not deploying to `openline.lukevo.com`, change the four `routes` patterns and `zone_name` in `wrangler.jsonc`, the hostnames in `access/*.jsonc`, and `DEFAULT_BASE` in the Android `SessionStore.kt`.
 3. **D1.** `npx wrangler d1 create openline`, paste the printed id over `REPLACE_WITH_D1_DATABASE_ID` in `wrangler.jsonc`, then:
    ```bash
@@ -314,13 +317,17 @@ From an empty Cloudflare account (no D1, R2, Worker, Pages project, or Access ap
    This applies `0001_initial.sql` and records it in `d1_migrations`. Re-running prints "No migrations to apply".
 4. **R2.** `npx wrangler r2 bucket create openline-voicemail` (or let the first deploy create it; enable R2 in the dashboard if that fails with `10042`).
 5. **Access** (section 4). Create the **OpenLine** login application for the custom hostname, the `*.workers.dev` hostname, and the Pages hostnames, with an Allow policy that lists **only your own email** for now. Copy its AUD tag over `REPLACE_WITH_OPENLINE_ACCESS_APP_AUD` in `wrangler.jsonc`; check `TEAM_DOMAIN`. Create the webhook Bypass application for `/twilio*` and `/signalwire*` on workers.dev (add the custom hostname after the curl check). Optionally the `/api*` Bypass for Android path B.
-6. **Worker.**
+6. **Worker.** Publish the client, then deploy assets **without** `_redirects` (section 6):
    ```bash
-   dotnet publish -c Release ../OpenLine.WebClient/OpenLine.WebClient.csproj
-   npx wrangler deploy
+   dotnet publish -c Release ../OpenLine.WebClient/OpenLine.WebClient.csproj -p:EnableSourceControlManagerQueries=false
+   PUBLISH=../OpenLine.WebClient/bin/Release/net10.0/publish/wwwroot
+   WORKER_ASSETS=$(mktemp -d)
+   cp -a "$PUBLISH"/. "$WORKER_ASSETS"/
+   rm -f "$WORKER_ASSETS/_redirects"
+   npx wrangler deploy --assets "$WORKER_ASSETS"
    openssl rand -base64 32 | npx wrangler secret put OPERATOR_SECRET_KEY
    ```
-   Keep a copy of that key in your password manager; D1 secrets cannot be recovered without it. Android path A also needs `ACCESS_CLIENT_ID` / `ACCESS_CLIENT_SECRET` (section 3).
+   Keep a copy of that key in your password manager; D1 secrets cannot be recovered without it. Android path A also needs `ACCESS_CLIENT_ID` / `ACCESS_CLIENT_SECRET` (section 3). Set `OPERATOR_SECRET_KEY` only on this first deploy.
 7. **Pages UI.**
    ```bash
    npx wrangler pages project create YOUR_PAGES_PROJECT --production-branch main
@@ -333,16 +340,22 @@ From an empty Cloudflare account (no D1, R2, Worker, Pages project, or Access ap
 
 That is the whole Worker configuration: two committed `vars` (`TEAM_DOMAIN`, `POLICY_AUD`) and one secret (`OPERATOR_SECRET_KEY`), plus the optional Android service token. Missing **active-provider** fields return 503 on tokens/SMS/REST/webhooks, not a crash on `/api/me`.
 
-Later deploys:
+Later deploys of **this** household: section 9. Do not run `wrangler secret put OPERATOR_SECRET_KEY`.
+
+Later deploys of your own account (Worker assets without `_redirects`, section 6):
 
 ```bash
 npx wrangler d1 migrations apply openline --remote   # new migrations, if any
-dotnet publish -c Release ../OpenLine.WebClient/OpenLine.WebClient.csproj
-npx wrangler deploy
-npx wrangler pages deploy ../OpenLine.WebClient/bin/Release/net10.0/publish/wwwroot --project-name YOUR_PAGES_PROJECT
+dotnet publish -c Release ../OpenLine.WebClient/OpenLine.WebClient.csproj -p:EnableSourceControlManagerQueries=false
+PUBLISH=../OpenLine.WebClient/bin/Release/net10.0/publish/wwwroot
+WORKER_ASSETS=$(mktemp -d)
+cp -a "$PUBLISH"/. "$WORKER_ASSETS"/
+rm -f "$WORKER_ASSETS/_redirects"
+npx wrangler deploy --assets "$WORKER_ASSETS"
+npx wrangler pages deploy "$PUBLISH" --project-name YOUR_PAGES_PROJECT
 ```
 
-**App:** `https://your-domain.example` (Pages + Worker `/api`, `/twilio`, and `/signalwire` routes). Fallback: `https://your-worker.workers.dev`.
+**App:** `https://your-domain.example` (Pages + Worker `/api`, `/twilio`, and `/signalwire` routes). Fallback: `https://your-worker.workers.dev`. `preview_urls: true` also publishes `https://<version>-<worker>.workers.dev` **without Access** (the UI loads; `/api` still needs auth).
 
 **Carrier webhooks** (HTTP POST). Leave these on workers.dev until section 4’s curl check against your custom domain passes.
 
@@ -355,7 +368,100 @@ npx wrangler pages deploy ../OpenLine.WebClient/bin/Release/net10.0/publish/wwwr
 
 After POST `https://your-domain.example/twilio/voice/incoming` returns `403` from the Worker (not `302` to Access), set the same four fields to `https://your-domain.example/twilio/...` with those paths. In the Twilio console that is Phone Numbers → your number (Voice “A call comes in”, Messaging “A message comes in”) and Voice → TwiML Apps → the TwiML App SID from Operator settings (Voice Request URL). Method stays **HTTP POST**.
 
-Confirm `observability.enabled` and `observability.traces.enabled` remain `true` in `wrangler.jsonc` (already set).
+Observability is enabled in `wrangler.jsonc` (100% sampling). How to read logs: section 9.
+
+## 9. Production deploy
+
+Redeploy the existing **Luke Vo** Cloudflare account. Do not create D1, R2, Access applications, or a new `OPERATOR_SECRET_KEY`. That Worker secret is already set and survives redeploys; putting a new value makes stored operator secrets unreadable. Carrier, VAPID, and Gemini config live in D1 (Settings → Operator settings).
+
+This section is the source for unattended production deploys (Cursor/Grok Build cloud agent or human).
+
+### Auth and toolchain
+
+The cloud agent environment provides `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` (Luke Vo account). A human exports the same names. The token can also see another account, so `CLOUDFLARE_ACCOUNT_ID` **must** be set. Never print or commit either value. Wrangler reads them from the environment; `npx wrangler login` is not required.
+
+Minimum token permissions for routine deploys:
+
+- Account **Workers Scripts** Edit
+- Zone **Workers Routes** Edit (`lukevo.com`)
+- Account **D1** Edit
+- Account **Cloudflare Pages** Edit
+
+**R2** Edit only if creating the bucket (not a routine deploy). **Access** is not needed for routine deploys.
+
+Toolchain: Node 22, .NET SDK 10.0.x, and the `wrangler` version in `OpenLine.Worker/package.json` (`npx wrangler` after `npm ci`). This repo uses SHA-256 git objects; `dotnet publish` needs `-p:EnableSourceControlManagerQueries=false` (same as CI).
+
+### Resources (not secret)
+
+| Resource | Value |
+| --- | --- |
+| Worker | `openline` — `openline.lukevo.workers.dev` and routes on `openline.lukevo.com` |
+| Pages | `openline` — `openline-4pt.pages.dev`, custom domain `openline.lukevo.com` |
+| D1 | `openline`, id `3b32e981-1145-4183-85f3-043fa1c72431` |
+| R2 | `openline-voicemail` |
+| Access login app AUD | `99891f7d3f0d964ab85353bb45f3d47e292a1c3c811c0a63504f74e56d17f84f` |
+
+Neither the D1 id nor the AUD is secret. `wrangler.jsonc` still has placeholders `REPLACE_WITH_D1_DATABASE_ID` and `REPLACE_WITH_OPENLINE_ACCESS_APP_AUD`. Substitute the values above in the working tree before `wrangler d1` / `wrangler deploy`. Do not commit the dirty file; committing the real ids is the planned fix.
+
+`preview_urls: true` publishes `https://<version>-openline.lukevo.workers.dev` **without Access**. The UI loads there; `/api` still needs auth. Do not share versioned preview URLs.
+
+### Steps
+
+Run from `OpenLine.Worker`. Do **not** run `wrangler secret put OPERATOR_SECRET_KEY`.
+
+```bash
+# CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID must be set. Do not echo them.
+npm ci
+
+# Working tree only — do not git add wrangler.jsonc.
+sed -i \
+  -e 's/REPLACE_WITH_D1_DATABASE_ID/3b32e981-1145-4183-85f3-043fa1c72431/' \
+  -e 's/REPLACE_WITH_OPENLINE_ACCESS_APP_AUD/99891f7d3f0d964ab85353bb45f3d47e292a1c3c811c0a63504f74e56d17f84f/' \
+  wrangler.jsonc
+
+# Only when OpenLine.Worker/migrations/ has a file not yet applied remotely.
+npx wrangler d1 migrations apply openline --remote
+
+dotnet publish -c Release ../OpenLine.WebClient/OpenLine.WebClient.csproj \
+  -p:EnableSourceControlManagerQueries=false
+
+PUBLISH=../OpenLine.WebClient/bin/Release/net10.0/publish/wwwroot
+
+# Wrangler 4.17x uploads root `_redirects` in Worker assets despite .assetsignore.
+# Pages still needs that file. Deploy the Worker from a copy without it.
+WORKER_ASSETS=$(mktemp -d)
+cp -a "$PUBLISH"/. "$WORKER_ASSETS"/
+rm -f "$WORKER_ASSETS/_redirects"
+
+npx wrangler deploy --assets "$WORKER_ASSETS"
+npx wrangler pages deploy "$PUBLISH" --project-name openline
+```
+
+### Smoke
+
+Inbound webhook path is `/<provider>/voice/incoming` (not `/inbound`).
+
+```bash
+curl -sI https://openline.lukevo.com
+# 302 to Access (lukevo.cloudflareaccess.com)
+
+curl -sI https://openline.lukevo.com/api/me
+# 401
+
+# Active provider. Twilio:
+curl -sI -X POST https://openline.lukevo.com/twilio/voice/incoming
+# 403, or 503 if Twilio is not configured.
+# If SignalWire is active: POST .../signalwire/voice/incoming instead (same 403 / 503).
+```
+
+### Logs
+
+Observability is enabled in `wrangler.jsonc` (100% sampling). Dashboard: Workers & Pages → **openline** → Observability (or Logs). Live:
+
+```bash
+npx wrangler tail openline --format pretty
+npx wrangler tail openline --format pretty --status error
+```
 
 ## API (JSON, Access or app token)
 

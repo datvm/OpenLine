@@ -14,8 +14,8 @@ Worker setup, secrets, Access, and Twilio webhooks: [OpenLine.Worker/README.md](
 
 ## Prerequisites
 
-- Node.js 20+
-- .NET SDK 10
+- Node.js 22
+- .NET SDK 10.0.x
 - A Cloudflare account (Workers Free: D1 and R2) and a Twilio **or** SignalWire number, for anything beyond typecheck and publish
 
 ## Run locally
@@ -49,6 +49,14 @@ This repo is a self-host template, not a hosted product. The full procedure for 
 5. Put carrier voice and SMS webhooks on `https://your-worker.workers.dev/twilio/...` or `/signalwire/...` until Access bypass for that prefix is proven on your custom domain, then switch them to `https://your-domain.example/...`. Do not mix Twilio and SignalWire numbers in one household.
 
 Deploy steps, secrets, and webhook paths are in the [Worker README](OpenLine.Worker/README.md).
+
+## Production (this household)
+
+Redeploy the live Worker and Pages on `openline.lukevo.com` with **Production deploy** in the [Worker README](OpenLine.Worker/README.md#9-production-deploy). That section is the source for unattended deploys (Cursor/Grok Build cloud agent or human): env auth, resource ids, steps, smoke checks, and logs.
+
+The cloud agent environment provides `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` (Luke Vo account; the token can also see another account, so the account id must be set). Never print or commit them.
+
+Do not follow **Fresh deploy** against this account. D1, R2, Access, and `OPERATOR_SECRET_KEY` already exist.
 
 ## CI
 
