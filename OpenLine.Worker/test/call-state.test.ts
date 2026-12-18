@@ -631,6 +631,20 @@ describe("dial-complete and sibling client legs", () => {
     expect(hangupXml).toContain("<Hangup/>");
     expect(hangupXml).not.toContain("<Record");
     expect((await getCallByTwilioSid(db, "CA_in_owned"))?.status).toBe("completed");
+
+    const bridged = ringingCall("CA_in_caller_hangup", "inbound");
+    bridged.status = "in-progress";
+    bridged.answered_by_identity = "alice_phone";
+    await insertCall(db, bridged);
+    const callerGone = await handleDialComplete(
+      new Request(`${ORIGIN}/twilio/voice/dial-complete`, { method: "POST" }),
+      env,
+      { CallSid: "CA_in_caller_hangup", DialCallStatus: "completed", DialCallDuration: "18" },
+    );
+    expect(await callerGone.text()).toContain("<Hangup/>");
+    const after = await getCallByTwilioSid(db, "CA_in_caller_hangup");
+    expect(after?.status).toBe("completed");
+    expect(after?.duration_sec).toBe(18);
   });
 
   it("sends park Dial timeout to voicemail while ringing and Dials the Client after Answer", async () => {
@@ -805,6 +819,25 @@ describe("dial-complete and sibling client legs", () => {
     expect(call?.status).toBe("completed");
     expect(call?.ended_at).toBeTruthy();
     expect(call?.duration_sec).toBe(8);
+  });
+
+  it("ends a live inbound when the caller hangs up (parent CallStatus completed)", async () => {
+    const live = ringingCall("CA_parent_live_hangup", "inbound");
+    live.status = "in-progress";
+    live.answered_by_identity = "alice_phone";
+    live.answered_by_email = "alice@example.com";
+    await insertCall(db, live);
+    const response = await handleVoiceStatus(new Request(`${ORIGIN}/twilio/voice/status`, { method: "POST" }), env, idleCtx(), {
+      CallSid: "CA_parent_live_hangup",
+      CallStatus: "completed",
+      CallDuration: "22",
+    });
+    expect(response.status).toBe(204);
+    const call = await getCallByTwilioSid(db, "CA_parent_live_hangup");
+    expect(call?.status).toBe("completed");
+    expect(call?.ended_at).toBeTruthy();
+    expect(call?.duration_sec).toBe(22);
+    expect(call?.answered_by_identity).toBe("alice_phone");
   });
 
   it("cancels a claimed inbound when the parent CallStatus is canceled", async () => {
