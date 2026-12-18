@@ -27,13 +27,18 @@
     _deviceWatch: false,
     _deviceWatchAudio: false,
     _levelActive: false,
+    _levelTimer: null,
     _levelRaf: null,
     _levelData: null,
+    _inputLevel: 0,
+    _outputLevel: 0,
     _inputMeter: null,
     _outputMeter: null,
     _ringAnalyser: null,
     _inputMonitorPromise: null
   };
+
+  const METER_HZ = 12;
 
   function loadAudioPrefs() {
     try {
@@ -102,7 +107,7 @@
       const source = ctx.createMediaStreamSource(stream);
       const analyser = ctx.createAnalyser();
       analyser.fftSize = 256;
-      analyser.smoothingTimeConstant = 0.45;
+      analyser.smoothingTimeConstant = 0.8;
       source.connect(analyser);
       return { source, analyser, stream, owned: !!owned };
     } catch (_) {
@@ -123,12 +128,21 @@
       sum += sample * sample;
     }
     const rms = Math.sqrt(sum / len);
-    return Math.min(1, Math.pow(rms * 6.5, 0.65));
+    return Math.min(1, Math.pow(rms * 4.2, 0.7));
+  }
+
+  function smoothLevel(prev, next) {
+    const from = Number.isFinite(prev) ? prev : 0;
+    const to = Number.isFinite(next) ? next : 0;
+    const coeff = to > from ? 0.4 : 0.14;
+    return from + (to - from) * coeff;
   }
 
   function setMeterEl(kind, level) {
     const value = Number.isFinite(level) ? Math.max(0, Math.min(1, level)) : 0;
     document.querySelectorAll(`[data-openline-level="${kind}"]`).forEach((el) => {
+      const prev = Number.parseFloat(el.style.getPropertyValue("--level") || "0");
+      if (Math.abs(prev - value) < 0.02 && !(value < 0.01 && prev >= 0.01)) return;
       el.style.setProperty("--level", value.toFixed(3));
       el.setAttribute("aria-valuenow", String(Math.round(value * 100)));
     });
@@ -198,28 +212,36 @@
   function paintLevels() {
     if (!voice._levelActive) return;
     refreshMeterSources();
-    setMeterEl("input", levelFromAnalyser(voice._inputMeter?.analyser));
-    setMeterEl(
-      "output",
+    voice._inputLevel = smoothLevel(voice._inputLevel, levelFromAnalyser(voice._inputMeter?.analyser));
+    voice._outputLevel = smoothLevel(
+      voice._outputLevel,
       Math.max(levelFromAnalyser(voice._outputMeter?.analyser), levelFromAnalyser(voice._ringAnalyser))
     );
-    voice._levelRaf = requestAnimationFrame(paintLevels);
+    setMeterEl("input", voice._inputLevel);
+    setMeterEl("output", voice._outputLevel);
   }
 
   async function startLevelMeters() {
     voice._levelActive = true;
-    if (!voice._levelRaf) {
-      voice._levelRaf = requestAnimationFrame(paintLevels);
+    if (!voice._levelTimer) {
+      paintLevels();
+      voice._levelTimer = setInterval(paintLevels, Math.round(1000 / METER_HZ));
     }
     await ensureInputMonitor();
   }
 
   function stopLevelMeters() {
     voice._levelActive = false;
+    if (voice._levelTimer) {
+      clearInterval(voice._levelTimer);
+      voice._levelTimer = null;
+    }
     if (voice._levelRaf) {
       cancelAnimationFrame(voice._levelRaf);
       voice._levelRaf = null;
     }
+    voice._inputLevel = 0;
+    voice._outputLevel = 0;
     disconnectMeter(voice._inputMeter);
     disconnectMeter(voice._outputMeter);
     voice._inputMeter = null;
@@ -455,31 +477,95 @@
     }
   }
 
+  function callState(call) {
+    if (!call) return "";
+    try {
+      const value = typeof call.status === "function" ? call.status() : call.status;
+      return String(value || "").toLowerCase();
+    } catch (_) {
+      return "";
+    }
+  }
+
+  function isTerminalCallState(status) {
+    return status === "closed"
+      || status === "disconnected"
+      || status === "completed"
+      || status === "ended"
+      || status === "destroy";
+  }
+
+  function watchRemoteEnded(call, onEnded) {
+    const seen = new WeakSet();
+    const hook = (stream) => {
+      if (!stream || typeof stream.getTracks !== "function") return;
+      stream.getTracks().forEach((track) => {
+        if (seen.has(track)) return;
+        seen.add(track);
+        const ended = () => {
+          const current = callMediaStream(call, ["getRemoteStream", "remoteStream"]) || remoteAudio().srcObject;
+          const live = current && typeof current.getTracks === "function"
+            && current.getTracks().some((item) => item.readyState === "live");
+          const status = callState(call);
+          if (!live && status !== "open" && status !== "reconnecting" && status !== "connecting" && status !== "ringing") {
+            onEnded();
+          }
+        };
+        if (typeof track.addEventListener === "function") {
+          track.addEventListener("ended", ended);
+        } else {
+          track.onended = ended;
+        }
+      });
+    };
+    hook(callMediaStream(call, ["getRemoteStream", "remoteStream"]));
+    hook(remoteAudio().srcObject);
+    if (typeof call.on === "function") {
+      call.on("audio", () => hook(callMediaStream(call, ["getRemoteStream", "remoteStream"])));
+    }
+  }
+
   function bindTwilioCall(call) {
     voice._call = call;
     let finished = false;
+    let accepted = false;
 
     function finish(method) {
       if (finished) return;
       finished = true;
       if (watch) clearInterval(watch);
-      if (voice._call === call) voice._call = null;
-      invoke(method);
+      if (voice._call === call) {
+        voice._call = null;
+        try { voice._device?.audio?.unsetInputDevice(); } catch (_) { /* ignore */ }
+        invoke(method);
+      } else if (!voice._call) {
+        invoke(method);
+      }
     }
 
     const watch = setInterval(() => {
-      const status = typeof call.status === "function" ? call.status() : "";
-      if (status === "closed") finish("OnDisconnect");
+      if (isTerminalCallState(callState(call))) {
+        finish(accepted ? "OnDisconnect" : "OnCancel");
+      }
     }, 400);
 
     call.on("accept", () => {
+      accepted = true;
       applyOutputElements();
       invoke("OnConnect");
+      watchRemoteEnded(call, () => finish("OnDisconnect"));
     });
     call.on("disconnect", () => finish("OnDisconnect"));
-    call.on("cancel", () => finish("OnCancel"));
+    call.on("cancel", () => finish(accepted ? "OnDisconnect" : "OnCancel"));
     call.on("reject", () => finish("OnCancel"));
-    call.on("error", (err) => invoke("OnError", errorMessage(err)));
+    call.on("error", (err) => {
+      invoke("OnError", errorMessage(err));
+      const code = err?.code || err?.twilioError?.code;
+      if (code === 31003 || code === 31005 || code === 31008 || code === 31009) {
+        finish(accepted ? "OnDisconnect" : "OnCancel");
+      }
+    });
+    watchRemoteEnded(call, () => finish(accepted ? "OnDisconnect" : "OnCancel"));
   }
 
   function bindSwCall(call) {
@@ -489,8 +575,12 @@
     function finish(method) {
       if (finished) return;
       finished = true;
-      if (voice._call === call) voice._call = null;
-      invoke(method);
+      if (voice._call === call) {
+        voice._call = null;
+        invoke(method);
+      } else if (!voice._call) {
+        invoke(method);
+      }
     }
     const status$ = call.status$ || call.state$;
     if (status$ && typeof status$.subscribe === "function") {
@@ -894,7 +984,7 @@
       gain.gain.value = 0.08;
       const analyser = ctx.createAnalyser();
       analyser.fftSize = 256;
-      analyser.smoothingTimeConstant = 0.45;
+      analyser.smoothingTimeConstant = 0.8;
       gain.connect(analyser);
       analyser.connect(ctx.destination);
       voice._ringAnalyser = analyser;
