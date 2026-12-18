@@ -1,5 +1,6 @@
 // Voice audio stays in the browser. Never send MediaStream/PCM into WASM.
 // C# may only call: init, register, unregister, accept, armAutoAccept, disarmAutoAccept, ignore, hangup, mute, connect, destroy, microphoneStatus, requestMicrophone, startRingtone, stopRingtone.
+// microphoneStatus re-queries the Permissions API and reports OnMicrophoneStatus when the grant changes.
 // Load exactly one SDK from token.provider (Twilio.Device or @signalwire/js).
 (function (global) {
   const TWILIO_SDK = "https://cdn.jsdelivr.net/npm/@twilio/voice-sdk@2.19.0/dist/twilio.min.js";
@@ -15,7 +16,8 @@
     _registering: null,
     _autoAcceptNext: false,
     _autoAcceptTimer: null,
-    _swIncoming: null
+    _swIncoming: null,
+    _micPermission: null
   };
 
   function invoke(method, ...args) {
@@ -328,10 +330,12 @@
 
   function ignore() {
     clearAutoAccept();
+    const call = voice._call;
     try {
-      voice._call?.ignore?.();
-      voice._call?.reject?.();
+      call?.ignore?.();
+      call?.reject?.();
     } catch (_) { /* ignore */ }
+    if (voice._call === call) voice._call = null;
   }
 
   async function hangupCall(call) {
@@ -417,22 +421,44 @@
     voice._dotnet = null;
   }
 
+  function bindMicPermission(result) {
+    if (!result || voice._micPermission === result) return;
+    voice._micPermission = result;
+    const report = () => invoke("OnMicrophoneStatus", result.state || "prompt");
+    if (typeof result.addEventListener === "function") {
+      result.addEventListener("change", report);
+    } else {
+      result.onchange = report;
+    }
+  }
+
   async function microphoneStatus() {
+    let state = "prompt";
     try {
       if (navigator.permissions && navigator.permissions.query) {
         const result = await navigator.permissions.query({ name: "microphone" });
-        return result.state || "prompt";
+        bindMicPermission(result);
+        if (result.state) state = result.state;
       }
     } catch (_) {
       /* Firefox / Safari may reject the query */
     }
-    return "prompt";
+    if (state === "granted") return "granted";
+    try {
+      const devices = await navigator.mediaDevices.enumerateDevices();
+      if (devices.some((device) => device.kind === "audioinput" && device.label)) {
+        return "granted";
+      }
+    } catch (_) {
+      /* enumerateDevices can throw before a gesture */
+    }
+    return state || "prompt";
   }
 
   async function requestMicrophone() {
     const stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
     stream.getTracks().forEach((track) => track.stop());
-    return "granted";
+    return microphoneStatus();
   }
 
   function stopRingtone() {
