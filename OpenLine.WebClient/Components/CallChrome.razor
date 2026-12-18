@@ -1,6 +1,26 @@
 @inject AppState State
 @implements IDisposable
 
+@if (State.ShowMicSetup)
+{
+    <div class="ol-modal-scrim" role="dialog" aria-modal="true" aria-labelledby="ol-mic-title">
+        <div class="ol-modal">
+            <h2 id="ol-mic-title">Allow the microphone</h2>
+            <p>
+                OpenLine needs the microphone so this browser can take incoming calls.
+                @if (string.Equals(State.MicrophoneStatus, "denied", StringComparison.OrdinalIgnoreCase))
+                {
+                    <text> Permission is blocked — turn on the microphone for this site in the browser settings, then try again.</text>
+                }
+            </p>
+            <div class="banner-actions">
+                <button type="button" class="ol-solid" @onclick="AllowMicAsync">Allow microphone</button>
+                <button type="button" class="os-secondary" @onclick="State.DismissMicSetup">Not now</button>
+            </div>
+        </div>
+    </div>
+}
+
 @if (State.ApiUnreachable)
 {
     <div class="banner banner-warn" role="status">API unreachable</div>
@@ -8,18 +28,32 @@
 
 @if (!string.IsNullOrEmpty(State.Voice.LastError))
 {
-    <div class="banner banner-warn" role="status">@State.Voice.LastError</div>
+    <div class="banner banner-warn" role="status">
+        <div>@State.Voice.LastError</div>
+        <div class="banner-actions">
+            <button type="button" class="os-secondary" @onclick="DismissAsync">Dismiss</button>
+        </div>
+    </div>
 }
 else if (!string.IsNullOrEmpty(State.ActionError))
 {
-    <div class="banner banner-warn" role="status">@State.ActionError</div>
+    <div class="banner banner-warn" role="status">
+        <div>@State.ActionError</div>
+        <div class="banner-actions">
+            <button type="button" class="os-secondary" @onclick="DismissAsync">Dismiss</button>
+        </div>
+    </div>
 }
 else if (!string.IsNullOrEmpty(State.ActionNotice))
 {
-    <div class="banner" role="status">@State.ActionNotice</div>
+    <div class="banner" role="status">
+        <div>@State.ActionNotice</div>
+        <div class="banner-actions">
+            <button type="button" class="os-secondary" @onclick="DismissAsync">Dismiss</button>
+        </div>
+    </div>
 }
-
-@if (State.ShowIncoming)
+else if (State.ShowIncoming)
 {
     <div class="banner banner-incoming" role="alert">
         <div>
@@ -103,11 +137,29 @@ else if (State.RemoteActiveCall is { } remote)
 }
 
 @code {
+    private bool _ringing;
+
     protected override void OnInitialized() => State.Changed += OnChanged;
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (_ringing == State.ShowIncoming)
+            return;
+        _ringing = State.ShowIncoming;
+        await State.SyncIncomingRingAsync(_ringing);
+    }
 
     private void OnChanged() => InvokeAsync(StateHasChanged);
 
-    private Task AnswerAsync() => State.AcceptIncomingAsync();
+    private Task AllowMicAsync() => State.AllowMicrophoneAsync();
+
+    private Task DismissAsync() => State.DismissCallChromeAsync();
+
+    private async Task AnswerAsync()
+    {
+        await State.SyncIncomingRingAsync(false);
+        await State.AcceptIncomingAsync();
+    }
 
     private Task AssistantAsync() => State.HandToAssistantAsync();
 
@@ -123,5 +175,9 @@ else if (State.RemoteActiveCall is { } remote)
 
     private Task ToggleMuteAsync() => State.SetMutedAsync(!State.Voice.IsMuted);
 
-    public void Dispose() => State.Changed -= OnChanged;
+    public void Dispose()
+    {
+        State.Changed -= OnChanged;
+        _ = State.SyncIncomingRingAsync(false);
+    }
 }

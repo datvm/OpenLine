@@ -569,6 +569,7 @@ describe("dial-complete and sibling client legs", () => {
     const outbound = await handleOutboundVoice(
       new Request(`${ORIGIN}/twilio/voice/outbound`, { method: "POST" }),
       env,
+      idleCtx(),
       { CallSid: "CA_out", To: "+15555551999", From: "client:alice_phone" },
     );
     const dial = await outbound.text();
@@ -861,5 +862,85 @@ describe("handleRecording buffers chunked Twilio media for R2", () => {
     const row = await getVoicemailByR2Key(db, r2Key);
     expect(row?.call_id).toBe(call.id);
     expect(row?.duration_sec).toBe(12);
+  });
+});
+
+describe("same-account client-to-client loopback", () => {
+  let db: D1Database;
+  let env: Env;
+  let captured: Captured[];
+  let restoreFetch: () => void;
+  let gate: WaitGate;
+  let alice: ClientRow;
+  let bob: ClientRow;
+
+  beforeEach(async () => {
+    db = createMemoryD1();
+    env = testEnv(db, await generateVapid());
+    alice = await insertClient(db, "alice@example.com", "alice_phone");
+    bob = await insertClient(db, "bob@example.com", "bob_phone");
+    captured = [];
+    restoreFetch = installFetch(captured);
+    gate = waitGate();
+  });
+
+  afterEach(async () => {
+    gate.release();
+    await Promise.all(gate.tasks);
+    gate.restore();
+    restoreFetch();
+  });
+
+  it("parks a Client call to the household number instead of Dial Number", async () => {
+    const response = await handleOutboundVoice(
+      new Request(`${ORIGIN}/twilio/voice/outbound`, { method: "POST" }),
+      env,
+      gate.ctx,
+      { CallSid: "CA_intercom", To: "+15555550100", From: "client:alice_phone" },
+    );
+    const xml = await response.text();
+    expect(xml).toContain("<Queue>");
+    expect(xml).toContain(`action="${ORIGIN}/twilio/voice/dial-complete?park=1"`);
+    expect(xml).not.toContain("<Number");
+    expect(xml).not.toContain('callerId=');
+    const call = await getCallByTwilioSid(db, "CA_intercom");
+    expect(call?.direction).toBe("inbound");
+    expect(call?.status).toBe("ringing");
+    expect(call?.from_e164).toBe("client:alice_phone");
+    expect(call?.to_e164).toBe("+15555550100");
+    expect(call?.answered_by_identity).toBeNull();
+  });
+
+  it("rejects answering from the device that placed the call and Dials the other identity", async () => {
+    await handleOutboundVoice(
+      new Request(`${ORIGIN}/twilio/voice/outbound`, { method: "POST" }),
+      env,
+      gate.ctx,
+      { CallSid: "CA_intercom_answer", To: "+15555550100", From: "client:alice_phone" },
+    );
+    const self = await answerCall(
+      env,
+      actionRequest("CA_intercom_answer"),
+      "CA_intercom_answer",
+      alice,
+    );
+    expect(self.status).toBe(409);
+    expect((self.body as { error: string }).error).toContain("this device");
+    expect((await getCallByTwilioSid(db, "CA_intercom_answer"))?.status).toBe("ringing");
+
+    const other = await answerCall(
+      env,
+      actionRequest("CA_intercom_answer"),
+      "CA_intercom_answer",
+      bob,
+    );
+    expect(other.status).toBe(200);
+    expect((await getCallByTwilioSid(db, "CA_intercom_answer"))?.answered_by_identity).toBe("bob_phone");
+    const dial = twilioUpdates(captured)
+      .map((call) => form(call).get("Twiml") ?? "")
+      .find((xml) => xml.includes("<Identity>bob_phone</Identity>"));
+    expect(dial).toBeTruthy();
+    expect(dial).toContain('answerOnBridge="true"');
+    expect(dial).not.toContain("<Identity>alice_phone</Identity>");
   });
 });

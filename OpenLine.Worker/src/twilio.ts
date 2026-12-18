@@ -6,6 +6,7 @@ import {
   getHoldMusicUrl,
   getRingTimeoutSec,
   getVoicemailByR2Key,
+  getNumber,
   insertCall,
   insertMessage,
   insertVoicemail,
@@ -18,7 +19,7 @@ import {
   upsertConversation,
   type CallRow,
 } from "./db";
-import { defaultOrListedFrom, noteInboundTo, resolveDefaultFrom } from "./numbers";
+import { defaultOrListedFrom, ensureNumbers, noteInboundTo, resolveDefaultFrom } from "./numbers";
 import { notifyAll } from "./push";
 import {
   ANSWER_DIAL_TIMEOUT_SEC,
@@ -908,9 +909,25 @@ export async function handleRecording(
   return new Response(null, { status: 204 });
 }
 
+/** Client → household number. Hairpin Dial Number with the same callerId is Twilio 31000. */
+export async function isHouseholdLoopback(env: Env, to: string, callerId: string): Promise<boolean> {
+  if (!to) {
+    return false;
+  }
+  if (callerId && to === callerId) {
+    return true;
+  }
+  if (!isE164(to)) {
+    return false;
+  }
+  await ensureNumbers(env);
+  return Boolean(await getNumber(env.DB, to));
+}
+
 export async function handleOutboundVoice(
   request: Request,
   env: Env,
+  ctx: ExecutionContext,
   params: Record<string, string>,
 ): Promise<Response> {
   const prefix = webhookPrefixOf(request);
@@ -930,6 +947,16 @@ export async function handleOutboundVoice(
 
   const taggedIdentity = query?.get("Identity") ?? "";
   const fromIdentity = clientIdentityFromTwilio(taggedIdentity) ?? clientIdentityFromTwilio(params.From);
+
+  if (await isHouseholdLoopback(env, to, callerId)) {
+    return handleIntercomOutbound(request, env, ctx, {
+      callSid,
+      to,
+      fromIdentity,
+      prefix,
+    });
+  }
+
   let answeredByEmail: string | null = null;
   let answeredByIdentity: string | null = fromIdentity;
   if (fromIdentity) {
@@ -963,6 +990,72 @@ export async function handleOutboundVoice(
   return twiml(
     `<Dial callerId="${xmlEscape(callerId)}" answerOnBridge="true" timeout="60" action="${xmlEscape(actionUrl)}" method="POST"><Number statusCallback="${xmlEscape(statusUrl)}" statusCallbackEvent="answered completed">${xmlEscape(to)}</Number></Dial>`,
   );
+}
+
+async function handleIntercomOutbound(
+  request: Request,
+  env: Env,
+  ctx: ExecutionContext,
+  args: {
+    callSid: string;
+    to: string;
+    fromIdentity: string | null;
+    prefix: WebhookPrefix;
+  },
+): Promise<Response> {
+  const { callSid, to, fromIdentity, prefix } = args;
+  const origin = originOf(request, env, prefix);
+  const now = nowIso();
+  const fromE164 = fromIdentity ? `client:${fromIdentity}` : to;
+  const inserted = await insertCall(env.DB, {
+    id: crypto.randomUUID(),
+    twilio_call_sid: callSid,
+    direction: "inbound",
+    from_e164: fromE164,
+    to_e164: to,
+    status: "ringing",
+    answered_by_email: null,
+    answered_by_identity: null,
+    started_at: now,
+    ended_at: null,
+    duration_sec: null,
+    updated_at: now,
+    provider: providerIdForInsert(request),
+  });
+  const timeout = await getRingTimeoutSec(env.DB);
+  if (inserted) {
+    ctx.waitUntil(
+      notifyAll(
+        env,
+        {
+          type: "incoming_call",
+          twilioCallSid: callSid,
+          fromE164,
+          toE164: to,
+        },
+        fromIdentity,
+      ),
+    );
+    ctx.waitUntil(
+      voicemailIfStillRinging(env, origin, callSid, timeout, prefix).catch((error: unknown) => {
+        console.error(
+          JSON.stringify({
+            message: "intercom park timeout voicemail failed",
+            callSid,
+            error: error instanceof Error ? error.message : String(error),
+          }),
+        );
+      }),
+    );
+  }
+
+  if (prefix === "/twilio") {
+    await ensureParkQueue(env, prefix);
+    return ringingParkTwiml(origin, prefix, timeout);
+  }
+
+  const holdMusicUrl = await getHoldMusicUrl(env.DB);
+  return parkCallerTwiml(holdMusicUrl);
 }
 
 export async function handleIncomingSms(

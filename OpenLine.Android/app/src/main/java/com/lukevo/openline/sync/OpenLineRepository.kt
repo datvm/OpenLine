@@ -305,7 +305,10 @@ class OpenLineRepository(private val app: Context) {
                 }
                 is CallActionResult.Conflict -> {
                     voice.disarmAndRejectPending()
-                    _banner.value = result.answeredByEmail?.let { "Answered by $it" } ?: result.error
+                    _banner.value = when {
+                        !result.error.isNullOrBlank() && result.answeredByEmail.isNullOrBlank() -> result.error
+                        else -> result.answeredByEmail?.let { "Answered by $it" } ?: result.error
+                    }
                     dismissIncoming(sid)
                     syncOnce()
                 }
@@ -568,7 +571,11 @@ class OpenLineRepository(private val app: Context) {
 
     private fun refreshIncoming() {
         val identity = session.clientIdentity
-        val ringing = _callList.value.firstOrNull { isRinging(it) && it.twilioCallSid !in dismissedSids }
+        val ringing = _callList.value.firstOrNull {
+            isRinging(it) &&
+                it.twilioCallSid !in dismissedSids &&
+                !PhoneFormat.isFromIdentity(it.fromE164, identity)
+        }
         _incoming.value = ringing
         if (ringing != null) {
             if (ringing.twilioCallSid != lastRingSid) {

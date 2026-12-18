@@ -8,7 +8,11 @@ import java.time.format.DateTimeFormatter
 object PhoneFormat {
     fun phone(e164: String?): String {
         if (e164.isNullOrBlank()) return "Unknown"
-        val digits = e164.filter { it.isDigit() }
+        val trimmed = e164.trim()
+        if (trimmed.startsWith("client:", ignoreCase = true)) {
+            return trimmed.substringAfter(':').ifBlank { "OpenLine" }
+        }
+        val digits = trimmed.filter { it.isDigit() }
         if (digits.length == 11 && digits[0] == '1') {
             return "(${digits.substring(1, 4)}) ${digits.substring(4, 7)}-${digits.substring(7)}"
         }
@@ -70,6 +74,11 @@ object PhoneFormat {
 
     fun peer(call: HouseholdCall): String =
         if (isInbound(call.direction)) phone(call.fromE164) else phone(call.toE164)
+
+    fun isFromIdentity(from: String?, identity: String?): Boolean {
+        if (from.isNullOrBlank() || identity.isNullOrBlank()) return false
+        return from.equals("client:$identity", ignoreCase = true) || from.equals(identity, ignoreCase = true)
+    }
 
     fun isInbound(direction: String?): Boolean =
         direction.equals("inbound", ignoreCase = true) || direction.equals("incoming", ignoreCase = true)
