@@ -1,5 +1,5 @@
 self.assetsManifest = {
-  "version": "LtWS8aFn",
+  "version": "HqZ7SsZt",
   "assets": [
     {
       "hash": "sha256-OCN2xKQls+dWGFOeWR0qjHJxBgZjj5AatULJYpbX28Y=",
@@ -62,8 +62,8 @@ self.assetsManifest = {
       "url": "_framework/Microsoft.JSInterop.WebAssembly.78trgg8fyr.wasm"
     },
     {
-      "hash": "sha256-hkKx8jR4lJa6WCDvnoKB4qBjZKpyRU1MbJlGYruov60=",
-      "url": "_framework/OpenLine.WebClient.ag34nfcsbk.wasm"
+      "hash": "sha256-2ivjaPYfEvRPRRYnFHohW0NZpgQWIjGf86PshscCt5o=",
+      "url": "_framework/OpenLine.WebClient.yegn1eybf2.wasm"
     },
     {
       "hash": "sha256-Sz+Sfnak9agvPTGpPhaJ+ayAfllbYr/sHmVf8f0QtKc=",
@@ -154,6 +154,10 @@ self.assetsManifest = {
       "url": "_framework/blazor.webassembly.sqtsbfbg9z.js"
     },
     {
+      "hash": "sha256-67cm4D+Mz6iIxUxVNnZd65XySoi7K9RSTkcfSmJsglE=",
+      "url": "_framework/dotnet.hxues25mvq.js"
+    },
+    {
       "hash": "sha256-SdDlvEu8c0iHGxmLq87F729/b/ZV4MXsRiYPEBeHugI=",
       "url": "_framework/dotnet.native.bbiwzaak48.js"
     },
@@ -164,10 +168,6 @@ self.assetsManifest = {
     {
       "hash": "sha256-CV91s0qrgeRX6YQJtZMc3TAjlZUHYJFvXPEmv2nIgjE=",
       "url": "_framework/dotnet.runtime.l54crp4aof.js"
-    },
-    {
-      "hash": "sha256-Oj7FeoOuV0d/wcDdAvefUZ1zjp/RZA+cHF/LP4O8akI=",
-      "url": "_framework/dotnet.ujrf9r9epj.js"
     },
     {
       "hash": "sha256-SZLtQnRc0JkwqHab0VUVP7T3uBPSeYzxzDnpxPpUnHk=",
@@ -194,7 +194,7 @@ self.assetsManifest = {
       "url": "appsettings.json"
     },
     {
-      "hash": "sha256-k5wY7fduAxfZI8QJOPdzMlWfL7qG/acfgtVK/hyNljo=",
+      "hash": "sha256-lC3m844bC/ly0KSZ1PrUHw2Rsfh9fkPThreejgy3z0w=",
       "url": "css/app.css"
     },
     {
@@ -206,7 +206,7 @@ self.assetsManifest = {
       "url": "icon-512.png"
     },
     {
-      "hash": "sha256-/89DO9sem84kNKsDvA+9K3a2vmnL/PQf3R2lFaLRX+4=",
+      "hash": "sha256-y1FE4e0dEPXVW5p5GTUeSsdCvdRjnc0SljfI2tBfFaY=",
       "url": "index.html"
     },
     {
@@ -218,7 +218,7 @@ self.assetsManifest = {
       "url": "js/push.js"
     },
     {
-      "hash": "sha256-Iybm9BxTJFMgthI6TmXF0Q/mbF8dF+u4Z8kCxBF8sZY=",
+      "hash": "sha256-DiH6Ch1KA90TtN8jzWxqGA1vGWvW8GpKCt/RFRn8u8o=",
       "url": "js/voice.js"
     },
     {

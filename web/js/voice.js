@@ -1,5 +1,5 @@
 // Voice audio stays in the browser. Never send MediaStream/PCM into WASM.
-// C# may only call: init, register, unregister, accept, armAutoAccept, disarmAutoAccept, ignore, hangup, mute, connect, destroy.
+// C# may only call: init, register, unregister, accept, armAutoAccept, disarmAutoAccept, ignore, hangup, mute, connect, destroy, microphoneStatus, requestMicrophone, startRingtone, stopRingtone.
 // Load exactly one SDK from token.provider (Twilio.Device or @signalwire/js).
 (function (global) {
   const TWILIO_SDK = "https://cdn.jsdelivr.net/npm/@twilio/voice-sdk@2.19.0/dist/twilio.min.js";
@@ -27,8 +27,15 @@
 
   function errorMessage(err) {
     if (!err) return "Voice error";
-    if (typeof err === "string") return err;
-    return err.message || err.description || err.twilioError?.message || String(err);
+    const code = err.code || err.twilioError?.code;
+    const text =
+      typeof err === "string"
+        ? err
+        : err.message || err.description || err.twilioError?.message || String(err);
+    if (code === 31000 || /\b31000\b/.test(text) || /UnknownError/i.test(text)) {
+      return "Could not complete this call. If you called your own OpenLine number, answer on another signed-in device.";
+    }
+    return text;
   }
 
   function customParam(call, name) {
@@ -340,6 +347,7 @@
   }
 
   async function hangup() {
+    stopRingtone();
     clearAutoAccept();
     await hangupCall(voice._call);
     try {
@@ -378,6 +386,7 @@
   }
 
   async function destroyInternal() {
+    stopRingtone();
     clearAutoAccept();
     await hangup();
     try {
@@ -408,6 +417,70 @@
     voice._dotnet = null;
   }
 
+  async function microphoneStatus() {
+    try {
+      if (navigator.permissions && navigator.permissions.query) {
+        const result = await navigator.permissions.query({ name: "microphone" });
+        return result.state || "prompt";
+      }
+    } catch (_) {
+      /* Firefox / Safari may reject the query */
+    }
+    return "prompt";
+  }
+
+  async function requestMicrophone() {
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+    stream.getTracks().forEach((track) => track.stop());
+    return "granted";
+  }
+
+  function stopRingtone() {
+    if (voice._ringTimer) {
+      clearInterval(voice._ringTimer);
+      voice._ringTimer = null;
+    }
+    if (voice._ringOsc) {
+      try {
+        voice._ringOsc.forEach((node) => node.stop());
+      } catch (_) { /* ignore */ }
+      voice._ringOsc = null;
+    }
+    if (voice._ringCtx) {
+      try {
+        voice._ringCtx.close();
+      } catch (_) { /* ignore */ }
+      voice._ringCtx = null;
+    }
+  }
+
+  function startRingtone() {
+    stopRingtone();
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return;
+    const ctx = new AC();
+    voice._ringCtx = ctx;
+    const chirp = () => {
+      if (!voice._ringCtx) return;
+      if (ctx.state === "suspended") ctx.resume().catch(() => { });
+      const gain = ctx.createGain();
+      gain.gain.value = 0.08;
+      gain.connect(ctx.destination);
+      const oscs = [440, 480].map((freq) => {
+        const osc = ctx.createOscillator();
+        osc.type = "sine";
+        osc.frequency.value = freq;
+        osc.connect(gain);
+        osc.start();
+        osc.stop(ctx.currentTime + 2);
+        return osc;
+      });
+      voice._ringOsc = oscs;
+    };
+    chirp();
+    voice._ringTimer = setInterval(chirp, 4000);
+  }
+
   global.openLineVoice = {
     init,
     register,
@@ -419,6 +492,10 @@
     hangup,
     mute,
     connect,
-    destroy
+    destroy,
+    microphoneStatus,
+    requestMicrophone,
+    startRingtone,
+    stopRingtone
   };
 })(window);

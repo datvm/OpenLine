@@ -654,6 +654,37 @@ main:focus, main:focus-visible {
     border: 0;
 }
 
+.ol-modal-scrim {
+    position: fixed;
+    inset: 0;
+    z-index: 40;
+    display: grid;
+    place-items: center;
+    padding: 24px;
+    background: rgb(0 0 0 / 0.45);
+}
+
+.ol-modal {
+    width: min(22rem, 100%);
+    padding: 20px;
+    border-radius: 12px;
+    border: 1px solid var(--ol-border);
+    background: var(--ol-bg);
+    color: var(--ol-text);
+    box-shadow: 0 12px 40px rgb(0 0 0 / 0.2);
+}
+
+.ol-modal h2 {
+    font-size: 1.05rem;
+    font-weight: 650;
+    margin-bottom: 0.5rem;
+}
+
+.ol-modal p {
+    color: var(--ol-muted);
+    margin-bottom: 1rem;
+}
+
 .banner {
     display: flex;
     align-items: center;
