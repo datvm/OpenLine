@@ -16,8 +16,12 @@ import com.lukevo.openline.data.CallActionResult
 import com.lukevo.openline.data.ClientDevice
 import com.lukevo.openline.data.Conversation
 import com.lukevo.openline.data.HouseholdCall
+import com.lukevo.openline.data.AgentTurn
 import com.lukevo.openline.data.HouseholdNumber
+import com.lukevo.openline.data.HouseholdUser
 import com.lukevo.openline.data.Me
+import com.lukevo.openline.data.OperatorConfig
+import com.lukevo.openline.data.ProviderNumber
 import com.lukevo.openline.data.MeUpdate
 import com.lukevo.openline.data.OpenLineApi
 import com.lukevo.openline.data.SaveNumbersRequest
@@ -70,6 +74,10 @@ class OpenLineRepository(private val app: Context) {
     private val _busy = MutableStateFlow(false)
     private val _synced = MutableStateFlow(false)
     private val _playing = MutableStateFlow<String?>(null)
+    private val _users = MutableStateFlow<List<HouseholdUser>>(emptyList())
+    private val _operator = MutableStateFlow<OperatorConfig?>(null)
+    private val readInFlight = mutableSetOf<String>()
+    private val readBackoffUntil = mutableMapOf<String, Long>()
 
     val me: StateFlow<Me?> = _me
     val callList: StateFlow<List<HouseholdCall>> = _callList
@@ -87,6 +95,8 @@ class OpenLineRepository(private val app: Context) {
     val busy: StateFlow<Boolean> = _busy
     val synced: StateFlow<Boolean> = _synced
     val playingVoicemailId: StateFlow<String?> = _playing
+    val users: StateFlow<List<HouseholdUser>> = _users
+    val operator: StateFlow<OperatorConfig?> = _operator
 
     init {
         voice.onCallEnded = {
@@ -109,6 +119,7 @@ class OpenLineRepository(private val app: Context) {
                 }
                 loadDevices()
                 loadNumbers()
+                syncOnce()
             }
         }
     }
@@ -184,6 +195,8 @@ class OpenLineRepository(private val app: Context) {
             publishLists()
             _me.value = null
             _devices.value = emptyList()
+            _users.value = emptyList()
+            _operator.value = null
             _incoming.value = null
             _claimedSid.value = null
             _synced.value = false
@@ -222,9 +235,9 @@ class OpenLineRepository(private val app: Context) {
                 session.listeningEnabled = true
                 RingService.start(app)
                 ensureVoice()
-                syncOnce()
                 loadDevices()
                 loadNumbers()
+                syncOnce()
                 _banner.value = voice.ui.value.error
             }
         } finally {
@@ -259,20 +272,38 @@ class OpenLineRepository(private val app: Context) {
     }
 
     private suspend fun syncOnceLocked() {
+        // `since` is persisted, but the inbox maps are not. A returning process would otherwise
+        // only ask for rows newer than the last cursor and show an empty list. The web client
+        // reloads conversations from D1 on every boot for the same reason.
+        val cold = conversations.isEmpty() && calls.isEmpty() && messages.isEmpty() && voicemails.isEmpty()
+        if (cold) {
+            session.since = SessionStore.EPOCH
+            hydrateFromDatabase()
+        }
         val payload = api.sync(session.since)
         if (payload == null) {
             _unreachable.value = true
+            if (cold) publishLists()
             return
         }
         _unreachable.value = false
         payload.conversations.orEmpty().forEach { conversations[it.id] = it }
         payload.messages.orEmpty().forEach { messages[it.id] = it }
-        payload.calls.orEmpty().forEach { mergeCall(it) }
+        payload.calls.orEmpty().forEach { putCall(it) }
         payload.voicemails.orEmpty().forEach { voicemails[it.id] = it }
+        payload.removedVoicemailIds.orEmpty().forEach { voicemails.remove(it) }
         publishLists()
         if (!payload.serverTime.isNullOrBlank()) session.since = payload.serverTime
         _synced.value = true
         refreshIncoming()
+    }
+
+    /** Full conversation, call, and voicemail lists — not the incremental sync window. */
+    private fun hydrateFromDatabase() {
+        api.conversations()?.forEach { conversations[it.id] = it }
+        api.calls()?.forEach { putCall(it) }
+        api.voicemails()?.forEach { voicemails[it.id] = it }
+        publishLists()
     }
 
     suspend fun answer(sid: String) = withContext(Dispatchers.IO) {
@@ -370,6 +401,34 @@ class OpenLineRepository(private val app: Context) {
         }
     }
 
+    suspend fun handToAssistant(sid: String) = withContext(Dispatchers.IO) {
+        if (sid.isBlank()) return@withContext
+        _busy.value = true
+        try {
+            voice.disarmAndRejectPending()
+            when (val result = api.bot(sid)) {
+                is CallActionResult.Failed -> _banner.value = result.error
+                is CallActionResult.Ok -> {
+                    mergeCall(result.call)
+                    _banner.value = "The assistant is answering."
+                    dismissIncoming(sid)
+                    syncOnce()
+                }
+                is CallActionResult.Conflict -> {
+                    _banner.value = result.answeredByEmail?.let { "Already handled by $it." } ?: result.error
+                    dismissIncoming(sid)
+                    syncOnce()
+                }
+            }
+        } finally {
+            _busy.value = false
+        }
+    }
+
+    suspend fun transcript(sid: String): List<AgentTurn> = withContext(Dispatchers.IO) {
+        api.transcript(sid).orEmpty()
+    }
+
     fun hangup() {
         if (ending) return
         ending = true
@@ -402,18 +461,55 @@ class OpenLineRepository(private val app: Context) {
         }
     }
 
-    suspend fun sendSms(to: String, body: String): Boolean = withContext(Dispatchers.IO) {
+    data class SendOutcome(val accepted: Boolean, val error: String?)
+
+    /** [SendOutcome.accepted] means the message was stored, even if the carrier then rejected it. */
+    suspend fun sendSms(to: String, body: String): SendOutcome = withContext(Dispatchers.IO) {
         val message = api.sendSms(to, body, _selectedFrom.value)
-        if (message == null) {
-            _banner.value = api.lastError ?: "Could not send message."
-            false
-        } else {
-            syncGate.withLock {
-                messages[message.id] = message
-                publishLists()
+            ?: return@withContext SendOutcome(false, api.lastError ?: "Could not send message.")
+        syncGate.withLock {
+            messages[message.id] = message
+            message.conversationId?.let { id ->
+                conversations[id]?.let { conversations[id] = it.copy(unread = false) }
             }
-            syncOnce()
-            true
+            publishLists()
+        }
+        syncOnce()
+        val error = if (PhoneFormat.deliveryFailed(message.deliveryStatus)) {
+            message.errorMessage?.ifBlank { null } ?: "The message was not sent."
+        } else {
+            null
+        }
+        SendOutcome(true, error)
+    }
+
+    suspend fun markConversationRead(id: String) = withContext(Dispatchers.IO) {
+        if (id.isBlank()) return@withContext
+        val current = conversations[id]
+        if (current != null && !current.unread) return@withContext
+        val notBefore = readBackoffUntil[id]
+        if (notBefore != null && System.currentTimeMillis() < notBefore) return@withContext
+        if (!readInFlight.add(id)) return@withContext
+        try {
+            if (current != null) {
+                syncGate.withLock {
+                    conversations[id] = current.copy(unread = false)
+                    publishLists()
+                }
+            }
+            val updated = api.markConversationRead(id)
+            if (updated != null && updated.id.isNotBlank()) {
+                readBackoffUntil.remove(id)
+                syncGate.withLock {
+                    conversations[id] = updated
+                    publishLists()
+                }
+            } else {
+                // Keep the optimistic read; a later sync may flip it back, so do not retry every poll.
+                readBackoffUntil[id] = System.currentTimeMillis() + 30_000
+            }
+        } finally {
+            readInFlight.remove(id)
         }
     }
 
@@ -425,14 +521,54 @@ class OpenLineRepository(private val app: Context) {
         }
     }
 
-    suspend fun saveMe(update: MeUpdate) = withContext(Dispatchers.IO) {
-        val updated = api.updateMe(update)
-        if (updated == null) {
-            _banner.value = api.lastError ?: "Could not save settings."
-        } else {
-            applyProfile(updated)
-            _banner.value = "Saved."
+    /** Returns null on success, otherwise the error to show beside Save. */
+    suspend fun saveMe(update: MeUpdate): String? = withContext(Dispatchers.IO) {
+        val updated = api.updateMe(update) ?: return@withContext api.lastError ?: "Could not save settings."
+        withContext(Dispatchers.Main) { applyProfile(updated) }
+        null
+    }
+
+    suspend fun loadOwnerAdmin() = withContext(Dispatchers.IO) {
+        if (_me.value?.owner != true) {
+            _users.value = emptyList()
+            _operator.value = null
+            return@withContext
         }
+        api.users()?.let { _users.value = it }
+        api.operator()?.let { _operator.value = it }
+    }
+
+    suspend fun setUserRole(email: String, role: String): String? = withContext(Dispatchers.IO) {
+        val updated = api.setUserRole(email, role) ?: return@withContext api.lastError ?: "Could not update household role."
+        loadOwnerAdmin()
+        val profile = _me.value
+        if (profile != null && profile.email.equals(email, ignoreCase = true)) {
+            _me.value = profile.copy(role = updated.role, isOwner = updated.owner)
+        }
+        null
+    }
+
+    suspend fun saveOperator(body: Map<String, Any>): String? = withContext(Dispatchers.IO) {
+        val saved = api.saveOperator(body) ?: return@withContext api.lastError ?: "Could not save operator settings."
+        _operator.value = saved
+        val profile = _me.value
+        if (profile != null) {
+            val provider = saved.telephonyProvider
+            _me.value = profile.copy(
+                provider = provider,
+                assistantAvailable = provider != "signalwire" && saved.flag("geminiApiKeySet"),
+            )
+        }
+        null
+    }
+
+    suspend fun clearOperatorSecret(key: String): String? = saveOperator(mapOf("clear" to listOf(key)))
+
+    /** Returns the carrier's numbers, or the error to show. */
+    suspend fun loadProviderNumbers(): Pair<List<ProviderNumber>?, String?> = withContext(Dispatchers.IO) {
+        val listed = api.providerNumbers()?.numbers
+            ?: return@withContext null to (api.lastError ?: "Could not list phone numbers from the carrier.")
+        listed.filter { it.e164.isNotBlank() } to null
     }
 
     suspend fun loadDevices() = withContext(Dispatchers.IO) {
@@ -458,18 +594,17 @@ class OpenLineRepository(private val app: Context) {
         session.lastFromE164 = _selectedFrom.value
     }
 
-    suspend fun saveNumbers(rows: List<HouseholdNumber>): Boolean = withContext(Dispatchers.IO) {
+    /** Returns null on success, otherwise the error to show. */
+    suspend fun saveNumbers(rows: List<HouseholdNumber>): String? = withContext(Dispatchers.IO) {
         val saved = api.saveNumbers(SaveNumbersRequest(rows))
-        if (saved?.numbers == null) {
-            _banner.value = api.lastError ?: "Could not save household numbers."
-            false
-        } else {
-            _numbers.value = saved.numbers
-            _selectedFrom.value = saved.defaultE164 ?: saved.numbers.firstOrNull { it.isDefault }?.e164
+        val list = saved?.numbers ?: return@withContext api.lastError ?: "Could not save household numbers."
+        _numbers.value = list
+        val current = _selectedFrom.value
+        if (current == null || list.none { it.e164 == current }) {
+            _selectedFrom.value = saved.defaultE164 ?: list.firstOrNull { it.isDefault }?.e164
             session.lastFromE164 = _selectedFrom.value
-            _banner.value = "Numbers saved."
-            true
         }
+        null
     }
 
     suspend fun revoke(id: String) = withContext(Dispatchers.IO) {
@@ -546,6 +681,36 @@ class OpenLineRepository(private val app: Context) {
                 _banner.value = "Could not play voicemail."
             }
         }
+        if (_playing.value == id) markVoicemailListened(id)
+    }
+
+    private suspend fun markVoicemailListened(id: String) {
+        val existing = voicemails[id] ?: return
+        if (existing.listenedAt != null) return
+        syncGate.withLock {
+            voicemails[id] = existing.copy(listenedAt = java.time.Instant.now().toString())
+            publishLists()
+        }
+        val updated = api.markVoicemailListened(id)
+        syncGate.withLock {
+            voicemails[id] = if (updated != null && updated.id.isNotBlank()) {
+                updated.copy(fromE164 = updated.fromE164 ?: existing.fromE164)
+            } else {
+                existing
+            }
+            publishLists()
+        }
+    }
+
+    /** Returns null on success, otherwise the error to show. */
+    suspend fun deleteVoicemail(id: String): String? = withContext(Dispatchers.IO) {
+        if (_playing.value == id) withContext(Dispatchers.Main) { stopPlayer() }
+        if (!api.deleteVoicemail(id)) return@withContext api.lastError ?: "Could not delete voicemail."
+        syncGate.withLock {
+            voicemails.remove(id)
+            publishLists()
+        }
+        null
     }
 
     fun messagesFor(conversationId: String): List<SmsMessage> =
@@ -554,11 +719,15 @@ class OpenLineRepository(private val app: Context) {
             .sortedBy { it.createdAt.orEmpty() }
 
     private fun mergeCall(call: HouseholdCall?) {
+        putCall(call)
+        if (call != null && call.id.isNotBlank()) publishLists()
+    }
+
+    private fun putCall(call: HouseholdCall?) {
         if (call == null || call.id.isBlank()) return
         val previous = calls[call.id]
         if (previous != null && isEndedOrVoicemail(previous.status) && isRinging(call)) return
         calls[call.id] = call
-        publishLists()
     }
 
     private fun dismissIncoming(sid: String? = null) {

@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.OpenLine" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#15191E</item>
+    </style>
+</resources>

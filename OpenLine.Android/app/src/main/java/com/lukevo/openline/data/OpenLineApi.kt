@@ -2,6 +2,7 @@ package com.lukevo.openline.data
 
 import android.content.Context
 import com.google.gson.Gson
+import com.google.gson.JsonObject
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -50,6 +51,33 @@ class OpenLineApi(
     fun saveNumbers(body: SaveNumbersRequest): NumbersResponse? =
         send("PUT", "api/numbers", body, NumbersResponse::class.java)
 
+    fun users(): List<HouseholdUser>? = get("api/users", HouseholdUsersResponse::class.java)?.users
+
+    fun setUserRole(email: String, role: String): HouseholdUser? =
+        send("PUT", "api/users", mapOf("email" to email, "role" to role), SetUserResult::class.java)?.user
+
+    fun operator(): OperatorConfig? = get("api/operator", JsonObject::class.java)?.let(::OperatorConfig)
+
+    fun saveOperator(body: Map<String, Any>): OperatorConfig? =
+        send("PUT", "api/operator", body, JsonObject::class.java)?.let(::OperatorConfig)
+
+    fun providerNumbers(): ProviderNumbersResponse? =
+        get("api/operator/phone-numbers", ProviderNumbersResponse::class.java)
+
+    fun markConversationRead(id: String): Conversation? =
+        send("POST", "api/conversations/${enc(id)}/read", emptyMap<String, Any>(), Conversation::class.java)
+
+    fun markVoicemailListened(id: String): Voicemail? =
+        send("POST", "api/voicemails/${enc(id)}/listened", emptyMap<String, Any>(), Voicemail::class.java)
+
+    fun deleteVoicemail(id: String): Boolean {
+        send("DELETE", "api/voicemails/${enc(id)}", null, Unit::class.java)
+        return lastError == null
+    }
+
+    fun transcript(sid: String): List<AgentTurn>? =
+        get("api/calls/${enc(sid)}/transcript", AgentTranscript::class.java)?.turns
+
     fun registerClient(label: String): RegisteredClient? =
         send("POST", "api/clients", mapOf("label" to label), RegisteredClient::class.java)
 
@@ -63,6 +91,13 @@ class OpenLineApi(
 
     fun sync(since: String): SyncPayload? =
         get("api/sync?since=${enc(since)}", SyncPayload::class.java)
+
+    fun conversations(): List<Conversation>? =
+        get("api/conversations", ConversationList::class.java)?.conversations
+
+    fun calls(): List<HouseholdCall>? = get("api/calls", CallList::class.java)?.calls
+
+    fun voicemails(): List<Voicemail>? = get("api/voicemails", VoicemailList::class.java)?.voicemails
 
     fun messages(conversationId: String): List<SmsMessage>? =
         get("api/conversations/${enc(conversationId)}/messages", MessageList::class.java)?.messages
@@ -78,6 +113,8 @@ class OpenLineApi(
     fun hangup(sid: String): CallActionResult = postCall("api/calls/${enc(sid)}/hangup")
 
     fun voicemail(sid: String): CallActionResult = postCall("api/calls/${enc(sid)}/voicemail")
+
+    fun bot(sid: String): CallActionResult = postCall("api/calls/${enc(sid)}/bot")
 
     fun voiceToken(): VoiceToken? {
         val identity = session.clientIdentity ?: return null

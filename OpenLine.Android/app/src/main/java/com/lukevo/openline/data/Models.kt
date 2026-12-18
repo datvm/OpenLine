@@ -8,10 +8,16 @@ data class Me(
     val doNotRing: Boolean = false,
     val ringTimeoutSec: Int = 20,
     val holdMusicUrl: String? = null,
+    val agentPrompt: String? = null,
+    val role: String? = null,
+    val isOwner: Boolean = false,
+    val assistantAvailable: Boolean = false,
     val provider: String? = null,
     val defaultE164: String? = null,
     val firebase: FirebaseClientConfig? = null,
-)
+) {
+    val owner: Boolean get() = isOwner || role.equals("owner", ignoreCase = true)
+}
 
 data class FirebaseClientConfig(
     val applicationId: String? = null,
@@ -48,7 +54,40 @@ data class MeUpdate(
     val doNotRing: Boolean,
     val ringTimeoutSec: Int,
     val holdMusicUrl: String?,
+    val agentPrompt: String?,
 )
+
+data class HouseholdUser(
+    val email: String = "",
+    val name: String? = null,
+    val role: String? = null,
+    val createdAt: String? = null,
+) {
+    val owner: Boolean get() = role.equals("owner", ignoreCase = true)
+}
+
+data class HouseholdUsersResponse(val users: List<HouseholdUser>? = null)
+
+data class SetUserResult(val user: HouseholdUser? = null)
+
+data class ProviderNumber(
+    val e164: String = "",
+    val label: String? = null,
+    val sid: String? = null,
+)
+
+data class ProviderNumbersResponse(
+    val provider: String? = null,
+    val numbers: List<ProviderNumber>? = null,
+)
+
+data class AgentTurn(
+    val role: String? = null,
+    val text: String? = null,
+    val createdAt: String? = null,
+)
+
+data class AgentTranscript(val turns: List<AgentTurn>? = null)
 
 data class RegisteredClient(
     val id: String = "",
@@ -72,6 +111,8 @@ data class Conversation(
     val peerE164: String? = null,
     val lastMessageAt: String? = null,
     val lastBody: String? = null,
+    val unread: Boolean = false,
+    val lastReadAt: String? = null,
 )
 
 data class ConversationList(val conversations: List<Conversation>? = null)
@@ -84,6 +125,8 @@ data class SmsMessage(
     val toE164: String? = null,
     val body: String? = null,
     val twilioSid: String? = null,
+    val deliveryStatus: String? = null,
+    val errorMessage: String? = null,
     val createdAt: String? = null,
 )
 
@@ -102,6 +145,7 @@ data class HouseholdCall(
     val endedAt: String? = null,
     val durationSec: Int? = null,
     val updatedAt: String? = null,
+    val agentTurnCount: Int = 0,
 )
 
 data class CallList(val calls: List<HouseholdCall>? = null)
@@ -114,6 +158,7 @@ data class Voicemail(
     val fromE164: String? = null,
     val durationSec: Int? = null,
     val createdAt: String? = null,
+    val listenedAt: String? = null,
 )
 
 data class VoicemailList(val voicemails: List<Voicemail>? = null)
@@ -124,6 +169,7 @@ data class SyncPayload(
     val messages: List<SmsMessage>? = null,
     val calls: List<HouseholdCall>? = null,
     val voicemails: List<Voicemail>? = null,
+    val removedVoicemailIds: List<String>? = null,
 )
 
 data class VoiceToken(
