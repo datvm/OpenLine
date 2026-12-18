@@ -163,13 +163,20 @@ describe("household numbers", () => {
     const env = testEnv(db);
     const ctx = accessCtx("ada@house.test");
     await worker.fetch(jsonRequest("/api/me", "GET"), env, ctx);
-    const response = await handleIncomingVoice(
-      new Request(`${ORIGIN}/twilio/voice/incoming`, { method: "POST" }),
-      env,
-      ctx,
-      { CallSid: "CA_b", From: "+15555551000", To: "+15555550999" },
-    );
-    expect(await response.text()).toContain('<Play loop="0">');
+    const original = globalThis.fetch;
+    globalThis.fetch = async () => Response.json({ queues: [], sid: "QU1" }, { status: 201 });
+    let response: Response;
+    try {
+      response = await handleIncomingVoice(
+        new Request(`${ORIGIN}/twilio/voice/incoming`, { method: "POST" }),
+        env,
+        ctx,
+        { CallSid: "CA_b", From: "+15555551000", To: "+15555550999" },
+      );
+    } finally {
+      globalThis.fetch = original;
+    }
+    expect(await response.text()).toContain('<Dial answerOnBridge="true"');
     const numbers = await listNumbers(db);
     expect(numbers.map((row) => row.e164).sort()).toEqual(["+15555550100", "+15555550999"]);
     const listed = await worker.fetch(jsonRequest("/api/numbers", "GET"), env, ctx);

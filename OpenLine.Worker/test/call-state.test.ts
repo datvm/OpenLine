@@ -19,7 +19,9 @@ import {
   handleRecording,
   handleVoiceStatus,
   parkCallerTwiml,
+  ringingParkTwiml,
   voicemailTwimlXml,
+  PARK_QUEUE_NAME,
   VOICEMAIL_PROMPT,
 } from "../src/twilio";
 import { createMemoryD1 } from "./d1";
@@ -177,7 +179,7 @@ function installFetch(captured: Captured[]): () => void {
 }
 
 function twilioUpdates(captured: Captured[]): Captured[] {
-  return captured.filter((call) => call.url.includes("api.twilio.com"));
+  return captured.filter((call) => call.url.includes("/Calls/"));
 }
 
 function form(call: Captured): URLSearchParams {
@@ -241,12 +243,32 @@ function actionRequest(sid: string): Request {
 }
 
 describe("TwiML builders", () => {
-  it("parks on looping hold music and escapes the URL", async () => {
+  it("parks SignalWire inbound on looping hold music and escapes the URL", async () => {
     const response = parkCallerTwiml(HOLD_MUSIC);
     const xml = await response.text();
     expect(xml).toContain('<Play loop="0">');
     expect(xml).toContain("x=1&amp;y=2");
     expect(xml).not.toContain("x=1&y=2");
+  });
+
+  it("parks Twilio inbound on Dial answerOnBridge with no audio verbs", async () => {
+    const response = ringingParkTwiml(ORIGIN, "/twilio", 25);
+    expect(response.headers.get("Content-Type")).toBe("text/xml; charset=utf-8");
+    const xml = await response.text();
+    expect(xml).toBe(
+      `<?xml version="1.0" encoding="UTF-8"?><Response><Dial answerOnBridge="true" timeout="25" action="${ORIGIN}/twilio/voice/dial-complete?park=1" method="POST"><Queue>${PARK_QUEUE_NAME}</Queue></Dial></Response>`,
+    );
+    expect(xml.startsWith(`<?xml version="1.0" encoding="UTF-8"?><Response><Dial answerOnBridge="true"`)).toBe(true);
+    expect(xml).not.toContain("<Play");
+    expect(xml).not.toContain("<Say");
+    expect(xml).not.toContain("<Pause");
+    expect(xml).not.toContain("<Client");
+  });
+
+  it("clamps the ringing park Dial timeout to Twilio's 5–120s window", async () => {
+    expect(await (await ringingParkTwiml(ORIGIN, "/twilio", 1)).text()).toContain('timeout="5"');
+    expect(await (await ringingParkTwiml(ORIGIN, "/twilio", 120)).text()).toContain('timeout="120"');
+    expect(await (await ringingParkTwiml(ORIGIN, "/twilio", 999)).text()).toContain('timeout="120"');
   });
 
   it("builds Say+Record voicemail and a single-client Dial", () => {
@@ -260,6 +282,8 @@ describe("TwiML builders", () => {
     expect(dial).toContain('name="parentCallSid" value="CA_parent"');
     expect(dial).toContain(`${ORIGIN}/twilio/voice/dial-complete`);
     expect(dial).toContain('answerOnBridge="true"');
+    expect(dial.startsWith(`<?xml version="1.0" encoding="UTF-8"?><Response><Dial answerOnBridge="true"`)).toBe(true);
+    expect(dial).not.toMatch(/<Response>.*<(Play|Say|Pause)/);
   });
 });
 
@@ -380,12 +404,17 @@ describe("inbound park, answer, hangup, voicemail, and timeout", () => {
     throw new Error(`push was not sent; fetches=${captured.map((call) => call.url).join(",")}`);
   }
 
-  it("inserts a ringing call, returns park TwiML, and pushes", async () => {
+  it("inserts a ringing call, returns Dial answerOnBridge park TwiML, and pushes", async () => {
     const { xml, sid } = await park();
-    expect(xml).toContain('<Play loop="0">');
-    expect(xml).toContain("x=1&amp;y=2");
-    expect(xml).not.toContain("<Dial");
+    expect(xml).toContain('<Dial answerOnBridge="true"');
+    expect(xml).toContain(`<Queue>${PARK_QUEUE_NAME}</Queue>`);
+    expect(xml).toContain(`${ORIGIN}/twilio/voice/dial-complete?park=1`);
+    expect(xml).toContain('timeout="25"');
+    expect(xml).not.toContain("<Play");
+    expect(xml).not.toContain("<Say");
+    expect(xml).not.toContain("<Pause");
     expect(xml).not.toContain("<Record");
+    expect(xml).not.toContain("<Client");
 
     const call = await getCallByTwilioSid(db, sid);
     expect(call?.status).toBe("ringing");
@@ -395,6 +424,12 @@ describe("inbound park, answer, hangup, voicemail, and timeout", () => {
     expect(push?.method).toBe("POST");
     expect(push?.contentType).toBe("application/octet-stream");
     expect(twilioUpdates(captured)).toHaveLength(0);
+  });
+
+  it("uses the household ring timeout on the inbound Dial", async () => {
+    await db.prepare(`UPDATE settings SET value = ? WHERE key = 'ring_timeout_sec'`).bind("40").run();
+    const { xml } = await park("CA_timeout_attr");
+    expect(xml).toContain('timeout="40"');
   });
 
   it("claims ringing for the first answer and returns 409 to the second client", async () => {
@@ -582,6 +617,34 @@ describe("dial-complete and sibling client legs", () => {
     expect(hangupXml).toContain("<Hangup/>");
     expect(hangupXml).not.toContain("<Record");
     expect((await getCallByTwilioSid(db, "CA_in_owned"))?.status).toBe("completed");
+  });
+
+  it("sends park Dial timeout to voicemail while ringing and ignores it after Answer", async () => {
+    await insertCall(db, ringingCall("CA_park_timeout", "inbound"));
+    const recorded = await handleDialComplete(
+      new Request(`${ORIGIN}/twilio/voice/dial-complete?park=1`, { method: "POST" }),
+      env,
+      { CallSid: "CA_park_timeout", DialCallStatus: "no-answer" },
+    );
+    const xml = await recorded.text();
+    expect(xml).toContain("<Record");
+    expect(xml).toContain("<Say>");
+    expect((await getCallByTwilioSid(db, "CA_park_timeout"))?.status).toBe("no-answer");
+
+    const owned = ringingCall("CA_park_owned", "inbound");
+    owned.status = "in-progress";
+    owned.answered_by_identity = "alice_phone";
+    await insertCall(db, owned);
+    const ignored = await handleDialComplete(
+      new Request(`${ORIGIN}/twilio/voice/dial-complete?park=1`, { method: "POST" }),
+      env,
+      { CallSid: "CA_park_owned", DialCallStatus: "no-answer" },
+    );
+    const ignoredXml = await ignored.text();
+    expect(ignoredXml).not.toContain("<Hangup/>");
+    expect(ignoredXml).not.toContain("<Record");
+    expect((await getCallByTwilioSid(db, "CA_park_owned"))?.status).toBe("in-progress");
+    expect((await getCallByTwilioSid(db, "CA_park_owned"))?.answered_by_identity).toBe("alice_phone");
   });
 
   it("does not let a sibling client cancel or complete Alice's call", async () => {

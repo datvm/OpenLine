@@ -22,7 +22,7 @@ import {
   twilioProvider,
   validateHmacSignature,
 } from "../src/telephony";
-import { handleIncomingVoice, parkCallerTwiml, voicemailTwimlXml } from "../src/twilio";
+import { handleIncomingVoice, parkCallerTwiml, ringingParkTwiml, voicemailTwimlXml, PARK_QUEUE_NAME } from "../src/twilio";
 import { createMemoryD1 } from "./d1";
 
 const ORIGIN = "https://openline.example";
@@ -102,15 +102,21 @@ describe("HMAC signatures", () => {
 });
 
 describe("provider REST and XML", () => {
-  it("keeps Twilio park TwiML byte-stable and /twilio callback URLs", async () => {
+  it("keeps Twilio ringing-park TwiML byte-stable and /twilio callback URLs", async () => {
     const hold = "https://cdn.example/hold.mp3?x=1&y=2";
-    const park = parkCallerTwiml(hold);
-    expect(park.headers.get("Content-Type")).toBe("text/xml; charset=utf-8");
-    expect(await park.text()).toBe(
+    const holdPark = parkCallerTwiml(hold);
+    expect(holdPark.headers.get("Content-Type")).toBe("text/xml; charset=utf-8");
+    expect(await holdPark.text()).toBe(
       `<?xml version="1.0" encoding="UTF-8"?><Response><Play loop="0">https://cdn.example/hold.mp3?x=1&amp;y=2</Play></Response>`,
+    );
+    const ring = ringingParkTwiml(ORIGIN, "/twilio", 25);
+    expect(ring.headers.get("Content-Type")).toBe("text/xml; charset=utf-8");
+    expect(await ring.text()).toBe(
+      `<?xml version="1.0" encoding="UTF-8"?><Response><Dial answerOnBridge="true" timeout="25" action="${ORIGIN}/twilio/voice/dial-complete?park=1" method="POST"><Queue>${PARK_QUEUE_NAME}</Queue></Dial></Response>`,
     );
     expect(voicemailTwimlXml(ORIGIN, "Please leave a message after the tone.")).toContain(`${ORIGIN}/twilio/voice/recording`);
     expect(dialClientTwimlXml(ORIGIN, "alice_web_ab12", "CA_parent", "/twilio")).toContain(`${ORIGIN}/twilio/voice/dial-complete`);
+    expect(dialClientTwimlXml(ORIGIN, "alice_web_ab12", "CA_parent", "/twilio")).toContain('answerOnBridge="true"');
   });
 
   it("points SignalWire REST at the Compatibility laml host", () => {
@@ -531,13 +537,20 @@ describe("inbound To upsert", () => {
   it("still parks when To is not yet in the numbers table", async () => {
     const db = createMemoryD1();
     const env = testEnv(db);
-    const response = await handleIncomingVoice(
-      new Request(`${ORIGIN}/twilio/voice/incoming`, { method: "POST" }),
-      env,
-      idleCtx(),
-      { CallSid: "CA_line_b", From: "+15555551000", To: "+15555550999" },
-    );
-    expect(await response.text()).toContain('<Play loop="0">');
+    const original = globalThis.fetch;
+    globalThis.fetch = async () => Response.json({ queues: [], sid: "QU1" }, { status: 201 });
+    let response: Response;
+    try {
+      response = await handleIncomingVoice(
+        new Request(`${ORIGIN}/twilio/voice/incoming`, { method: "POST" }),
+        env,
+        idleCtx(),
+        { CallSid: "CA_line_b", From: "+15555551000", To: "+15555550999" },
+      );
+    } finally {
+      globalThis.fetch = original;
+    }
+    expect(await response.text()).toContain('<Dial answerOnBridge="true"');
     const call = await getCallByTwilioSid(db, "CA_line_b");
     expect(call?.to_e164).toBe("+15555550999");
     expect(call?.status).toBe("ringing");

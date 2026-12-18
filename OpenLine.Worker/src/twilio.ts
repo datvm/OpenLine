@@ -144,12 +144,89 @@ function clampRingTimeoutSec(value: number): number {
 const SCHEDULER_WAIT_CHUNK_MS = 30_000;
 
 /**
- * Park TwiML: looping household hold music. Timeout is a waitUntil +
- * scheduler.wait task that REST-updates the parent Call with voicemail
- * Record TwiML if D1 is still ringing.
+ * Empty Twilio queue used as a ringing park. Dialing a Queue that has no
+ * members waits until Dial timeout (or a REST TwiML update) without answering
+ * the inbound PSTN leg when `answerOnBridge` is set.
+ */
+export const PARK_QUEUE_NAME = "openline-park";
+
+let parkQueueReady = false;
+
+function dialParkTimeoutSec(timeoutSec: number): number {
+  return Math.max(5, clampRingTimeoutSec(timeoutSec));
+}
+
+/**
+ * Twilio inbound park: `<Dial answerOnBridge>` as the first (only) verb so the
+ * caller stays in the ringing state until Answer REST-updates to a Client Dial,
+ * hangup, voicemail, or Dial timeout. `<Play>`/`<Say>`/`<Pause>` would answer
+ * immediately and cannot be used here.
+ */
+export function ringingParkTwiml(
+  origin: string,
+  prefix: WebhookPrefix,
+  timeoutSec: number,
+): Response {
+  const timeout = dialParkTimeoutSec(timeoutSec);
+  const actionUrl = `${origin}${prefix}/voice/dial-complete?park=1`;
+  return twiml(
+    `<Dial answerOnBridge="true" timeout="${timeout}" action="${xmlEscape(actionUrl)}" method="POST"><Queue>${PARK_QUEUE_NAME}</Queue></Dial>`,
+  );
+}
+
+/**
+ * SignalWire inbound park: looping household hold music. cXML inbound is
+ * already answered when the webhook returns; hold music is also used as
+ * Conference waitUrl after Answer.
  */
 export function parkCallerTwiml(holdMusicUrl: string): Response {
   return twiml(`<Play loop="0">${xmlEscape(holdMusicUrl)}</Play>`);
+}
+
+async function ensureParkQueue(env: Env, prefix: WebhookPrefix): Promise<void> {
+  if (parkQueueReady) {
+    return;
+  }
+  const tel = providerForPrefix(env, prefix);
+  const rest = tel.restUrl("/Queues.json");
+  const basic = tel.basicAuth();
+  if (!rest || !basic) {
+    return;
+  }
+  const headers = { Authorization: `Basic ${basic}` };
+  try {
+    const listed = await fetch(rest, { headers, signal: AbortSignal.timeout(2000) });
+    if (listed.ok) {
+      try {
+        const body = (await listed.json()) as { queues?: Array<{ friendly_name?: string | null }> };
+        if ((body.queues ?? []).some((row) => row.friendly_name === PARK_QUEUE_NAME)) {
+          parkQueueReady = true;
+          return;
+        }
+      } catch {
+        /* list body was not JSON; try create */
+      }
+    }
+    const created = await fetch(rest, {
+      method: "POST",
+      headers: {
+        ...headers,
+        "Content-Type": "application/x-www-form-urlencoded",
+      },
+      body: new URLSearchParams({ FriendlyName: PARK_QUEUE_NAME, MaxSize: "1" }),
+      signal: AbortSignal.timeout(2000),
+    });
+    if (created.ok) {
+      parkQueueReady = true;
+    }
+  } catch (error) {
+    console.error(
+      JSON.stringify({
+        message: "park queue ensure failed",
+        error: error instanceof Error ? error.message : String(error),
+      }),
+    );
+  }
 }
 
 async function waitRingTimeoutSec(timeoutSec: number, env: Env, callSid: string): Promise<boolean> {
@@ -367,7 +444,7 @@ export async function handleIncomingVoice(
   });
 
   const origin = originOf(request, env, prefix);
-  const [timeout, holdMusicUrl] = await Promise.all([getRingTimeoutSec(env.DB), getHoldMusicUrl(env.DB)]);
+  const timeout = await getRingTimeoutSec(env.DB);
 
   if (inserted) {
     ctx.waitUntil(
@@ -391,13 +468,20 @@ export async function handleIncomingVoice(
     );
   }
 
+  if (prefix === "/twilio") {
+    await ensureParkQueue(env, prefix);
+    return ringingParkTwiml(origin, prefix, timeout);
+  }
+
+  const holdMusicUrl = await getHoldMusicUrl(env.DB);
   return parkCallerTwiml(holdMusicUrl);
 }
 
 /**
- * Dial `action` after Answer (winner Dialed as one Client) and leftover
- * Gather/Dial statuses from older park TwiML. Still ringing → voicemail Record.
- * Already claimed → empty TwiML (do not kill Alice or an in-progress Record).
+ * Dial `action` after Answer (winner Dialed as one Client), the inbound ringing
+ * park Dial (`?park=1`), and leftover Gather/Dial statuses from older park TwiML.
+ * Park Dial completing after Answer must not Hangup the bridged call.
+ * Still ringing → voicemail Record. Already claimed → empty TwiML.
  */
 export async function handleDialComplete(
   request: Request,
@@ -416,6 +500,7 @@ export async function handleDialComplete(
   const dialStatus = (params.DialCallStatus ?? "").toLowerCase();
   const now = nowIso();
   const duration = parseDuration(params.DialCallDuration);
+  const isParkDial = new URL(request.url).searchParams.get("park") === "1";
 
   if (call.direction !== "inbound") {
     if (dialStatus === "completed" || dialStatus === "answered") {
@@ -438,6 +523,25 @@ export async function handleDialComplete(
     // Empty TwiML leaves the Voice JS parent waiting; Hangup + REST tears it down now.
     await hangupTwilioCall(env, call.twilio_call_sid);
     return hangupTwiml();
+  }
+
+  // Ringing-park Dial (`?park=1`) ended. After Answer/voicemail/hangup, do not
+  // treat this as the winner's Client Dial timing out.
+  if (isParkDial) {
+    if (call.status !== "ringing") {
+      return emptyTwiml();
+    }
+    if (dialStatus === "canceled") {
+      await transitionCall(env.DB, call.twilio_call_sid, ["ringing"], "canceled", {
+        updatedAt: now,
+        endedAt: now,
+      });
+      return emptyTwiml();
+    }
+    if (!(await mayRecordVoicemail(env, call.twilio_call_sid, now))) {
+      return emptyTwiml();
+    }
+    return voicemailRecordTwiml(request, env, VOICEMAIL_PROMPT);
   }
 
   // Answer Dial connected, then the bridged call ended.
