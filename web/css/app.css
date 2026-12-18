@@ -780,10 +780,28 @@ main:focus, main:focus-visible {
     font-weight: 500;
 }
 
-.banner-audio-device input[type="range"] {
+.banner-audio-meter {
     width: 72px;
+    height: 10px;
     flex-shrink: 0;
-    accent-color: currentColor;
+    border-radius: 999px;
+    background: rgb(0 0 0 / 0.16);
+    overflow: hidden;
+}
+
+.banner-audio-meter-fill {
+    display: block;
+    height: 100%;
+    width: 100%;
+    transform: scaleX(var(--level, 0));
+    transform-origin: left center;
+    background: currentColor;
+    opacity: 0.88;
+    will-change: transform;
+}
+
+.banner-incall .banner-audio-meter {
+    background: rgb(255 255 255 / 0.22);
 }
 
 .banner-incoming .banner-audio-device .ol-select {
@@ -1275,7 +1293,7 @@ main:focus, main:focus-visible {
         grid-template-columns: 1fr;
     }
 
-    .banner-audio-device input[type="range"] {
+    .banner-audio-meter {
         width: 88px;
     }
 
