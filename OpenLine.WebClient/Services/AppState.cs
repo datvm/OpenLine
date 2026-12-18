@@ -18,6 +18,8 @@ public sealed class AppState : IAsyncDisposable
     private readonly Dictionary<string, DateTimeOffset> _readBackoffUntil = new(StringComparer.Ordinal);
     private readonly HashSet<string> _incomingClosedSids = new(StringComparer.Ordinal);
     private bool _incomingDismissed;
+    private bool _awaitingVoiceAccept;
+    private bool _voiceWasLive;
 
     private bool _started;
     private bool _bootstrapped;
@@ -126,7 +128,8 @@ public sealed class AppState : IAsyncDisposable
     /// are not left on screen after a successful claim.
     /// </summary>
     public bool ShowConnecting =>
-        !Voice.IsConnected
+        _awaitingVoiceAccept
+        && !Voice.IsConnected
         && !Voice.IsCalling
         && ClaimedInboundAwaitingAccept() is not null;
 
@@ -384,6 +387,8 @@ public sealed class AppState : IAsyncDisposable
             if (result.Call is null)
                 RememberClaimedCall(sid);
 
+            _awaitingVoiceAccept = true;
+
             try
             {
                 await Voice.StopRingtoneAsync();
@@ -498,6 +503,8 @@ public sealed class AppState : IAsyncDisposable
 
             if (result.Call is null)
                 RememberClaimedCall(sid);
+
+            _awaitingVoiceAccept = true;
         }
         catch (Exception ex)
         {
@@ -640,6 +647,7 @@ public sealed class AppState : IAsyncDisposable
         try
         {
             var claimedSid = ClaimedInboundAwaitingAccept()?.TwilioCallSid;
+            _awaitingVoiceAccept = false;
             await Voice.HangupAsync();
             if (!string.IsNullOrEmpty(claimedSid))
             {
@@ -1576,6 +1584,13 @@ public sealed class AppState : IAsyncDisposable
 
     private void OnVoiceChanged()
     {
+        var live = Voice.IsIncoming || Voice.IsConnected || Voice.IsCalling;
+        if (Voice.IsConnected)
+            _awaitingVoiceAccept = false;
+        if (_voiceWasLive && !live)
+            _awaitingVoiceAccept = false;
+        _voiceWasLive = live;
+
         if (Voice.IsIncoming && !IsIncomingClosed(IncomingParentSid()))
             _incomingDismissed = false;
 
@@ -1587,6 +1602,7 @@ public sealed class AppState : IAsyncDisposable
         }
 
         DropIncomingIfHandled();
+        DropLocalCallIfRemoteEnded();
         Notify();
     }
 
@@ -1719,24 +1735,50 @@ public sealed class AppState : IAsyncDisposable
         if (!Voice.IsConnected && !Voice.IsCalling)
             return;
 
+        var matching = MatchingLocalCalls().ToList();
+        if (matching.Count == 0)
+            return;
+
+        if (matching.Any(c => IsLiveStatus(c.Status) || IsRingingStatus(c.Status)))
+            return;
+
+        if (matching.Any(c => IsEndedOrVoicemail(c.Status)))
+            _ = Voice.HangupAsync();
+    }
+
+    private IEnumerable<CallDto> MatchingLocalCalls()
+    {
         var peer = Voice.Peer;
-        if (string.IsNullOrEmpty(peer))
-            return;
+        var parentSid = Voice.IncomingParentCallSid;
+        foreach (var call in Calls)
+        {
+            if (!string.IsNullOrEmpty(parentSid)
+                && string.Equals(call.TwilioCallSid, parentSid, StringComparison.Ordinal))
+            {
+                yield return call;
+                continue;
+            }
 
-        var mine = Calls.FirstOrDefault(c =>
-            string.Equals(c.Direction, "outbound", StringComparison.OrdinalIgnoreCase)
-            && string.Equals(c.ToE164, peer, StringComparison.OrdinalIgnoreCase)
-            && (string.IsNullOrEmpty(c.AnsweredByIdentity)
-                || string.Equals(c.AnsweredByIdentity, ClientIdentity, StringComparison.Ordinal)));
-        if (mine is null)
-            return;
+            if (string.Equals(call.Direction, "inbound", StringComparison.OrdinalIgnoreCase)
+                && string.Equals(call.AnsweredByIdentity, ClientIdentity, StringComparison.Ordinal)
+                && (string.IsNullOrEmpty(peer)
+                    || string.Equals(call.FromE164, peer, StringComparison.OrdinalIgnoreCase))
+                && (IsLiveStatus(call.Status)
+                    || IsRecent(call.UpdatedAt ?? call.EndedAt ?? call.StartedAt, VoiceAcceptWindow)))
+            {
+                yield return call;
+                continue;
+            }
 
-        if (IsLiveStatus(mine.Status)
-            || string.Equals(mine.Status, "ringing", StringComparison.OrdinalIgnoreCase)
-            || string.Equals(mine.Status, "queued", StringComparison.OrdinalIgnoreCase))
-            return;
-
-        _ = Voice.HangupAsync();
+            if (string.Equals(call.Direction, "outbound", StringComparison.OrdinalIgnoreCase)
+                && !string.IsNullOrEmpty(peer)
+                && string.Equals(call.ToE164, peer, StringComparison.OrdinalIgnoreCase)
+                && (string.IsNullOrEmpty(call.AnsweredByIdentity)
+                    || string.Equals(call.AnsweredByIdentity, ClientIdentity, StringComparison.Ordinal)))
+            {
+                yield return call;
+            }
+        }
     }
 
     private void DropIncomingIfHandled()
