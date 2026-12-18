@@ -115,6 +115,7 @@ describe("provider REST and XML", () => {
       `<?xml version="1.0" encoding="UTF-8"?><Response><Dial answerOnBridge="true" timeout="25" action="${ORIGIN}/twilio/voice/dial-complete?park=1" method="POST"><Queue>${PARK_QUEUE_NAME}</Queue></Dial></Response>`,
     );
     expect(voicemailTwimlXml(ORIGIN, "Please leave a message after the tone.")).toContain(`${ORIGIN}/twilio/voice/recording`);
+    expect(voicemailTwimlXml(ORIGIN, "Please leave a message after the tone.")).toContain(`${ORIGIN}/twilio/voice/voicemail-complete`);
     expect(dialClientTwimlXml(ORIGIN, "alice_web_ab12", "CA_parent", "/twilio")).toContain(`${ORIGIN}/twilio/voice/dial-complete`);
     expect(dialClientTwimlXml(ORIGIN, "alice_web_ab12", "CA_parent", "/twilio")).toContain('answerOnBridge="true"');
   });
@@ -349,6 +350,45 @@ describe("webhook prefixes", () => {
     expect(call?.status).toBe("ringing");
     expect(call?.to_e164).toBe("+15555550199");
     expect(call?.provider).toBe("signalwire");
+  });
+
+  it("serves Record TwiML from the Twilio voicemail Url and complete action", async () => {
+    const db = createMemoryD1();
+    const env = testEnv(db);
+    await insertCall(db, {
+      id: "call-vm-url",
+      twilio_call_sid: "CA_vm_url",
+      direction: "inbound",
+      from_e164: "+15555551000",
+      to_e164: "+15555550100",
+      status: "voicemail",
+      answered_by_email: null,
+      answered_by_identity: null,
+      started_at: "2026-12-16T00:00:00.000Z",
+      ended_at: null,
+      duration_sec: null,
+      updated_at: "2026-12-16T00:00:00.000Z",
+      provider: "twilio",
+    });
+    const url = `${ORIGIN}/twilio/voice/voicemail`;
+    const params = { CallSid: "CA_vm_url" };
+    const served = await worker.fetch(
+      signedPost(url, params, "twilio-token", "X-Twilio-Signature"),
+      env,
+      idleCtx(),
+    );
+    expect(served.status).toBe(200);
+    const xml = await served.text();
+    expect(xml).toContain("<Record");
+    expect(xml).toContain(`${ORIGIN}/twilio/voice/voicemail-complete`);
+
+    const done = await worker.fetch(
+      signedPost(`${ORIGIN}/twilio/voice/voicemail-complete`, params, "twilio-token", "X-Twilio-Signature"),
+      env,
+      idleCtx(),
+    );
+    expect(done.status).toBe(200);
+    expect(await done.text()).toContain("<Hangup/>");
   });
 });
 
@@ -672,10 +712,63 @@ describe("join-device and stored provider", () => {
       );
       expect(response.status).toBe(204);
       expect((await getCallByTwilioSid(db, "CA_parent"))?.status).toBe("no-answer");
-      expect(captured.some((call) => call.url.includes("example.signalwire.com") && call.body.includes("Twiml"))).toBe(
-        true,
+      expect(
+        captured.some((call) => call.url.includes("example.signalwire.com") && call.body.includes("Url")),
+      ).toBe(true);
+      expect(
+        captured.some((call) =>
+          decodeURIComponent(call.body.replace(/\+/g, " ")).includes("/signalwire/voice/voicemail"),
+        ),
+      ).toBe(true);
+      expect(captured.some((call) => call.body.includes("Record"))).toBe(false);
+    } finally {
+      globalThis.fetch = original;
+    }
+  });
+
+  it("does not hang up the parent when a device leg leaves during voicemail", async () => {
+    const db = createMemoryD1();
+    const env = testEnv(db, {
+      TELEPHONY_PROVIDER: "signalwire",
+      SIGNALWIRE_SPACE: "example",
+      SIGNALWIRE_PROJECT_ID: "PJabc",
+      SIGNALWIRE_API_TOKEN: "api-token",
+      SIGNALWIRE_SIGNING_KEY: "signing-key",
+    });
+    await insertCall(db, {
+      id: "call-vm",
+      twilio_call_sid: "CA_vm_parent",
+      direction: "inbound",
+      from_e164: "+15555551000",
+      to_e164: "+15555550199",
+      status: "voicemail",
+      answered_by_email: "ada@house.test",
+      answered_by_identity: "ada_web_ab12",
+      started_at: "2026-12-15T00:00:00.000Z",
+      ended_at: null,
+      duration_sec: null,
+      updated_at: "2026-12-15T00:00:00.000Z",
+      provider: "signalwire",
+    });
+    const captured: { url: string; body: string }[] = [];
+    const original = globalThis.fetch;
+    globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      captured.push({ url, body: typeof init?.body === "string" ? init.body : String(init?.body ?? "") });
+      return new Response("{}", { status: 200 });
+    };
+    try {
+      const url = `${ORIGIN}/signalwire/voice/status?parent=CA_vm_parent`;
+      const response = await worker.fetch(
+        signedPost(url, { CallSid: "CA_device", CallStatus: "no-answer" }, "signing-key", "X-SignalWire-Signature"),
+        env,
+        idleCtx(),
       );
-      expect(captured.some((call) => call.body.includes("Record"))).toBe(true);
+      expect(response.status).toBe(204);
+      expect((await getCallByTwilioSid(db, "CA_vm_parent"))?.status).toBe("voicemail");
+      expect(captured.some((call) => call.body.includes("Status=completed") || call.body.includes("Status=canceled"))).toBe(
+        false,
+      );
     } finally {
       globalThis.fetch = original;
     }

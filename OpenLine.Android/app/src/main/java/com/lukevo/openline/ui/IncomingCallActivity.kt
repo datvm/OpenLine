@@ -106,8 +106,8 @@ private fun IncomingScreen(
     }
     val caller = incoming?.fromE164 ?: from
     val live = incoming?.twilioCallSid == sid || claimed == sid || voice.connected || voice.calling
-    LaunchedEffect(live, synced, banner, busy) {
-        if (synced && !live && !busy && banner == null) onClose()
+    LaunchedEffect(live, synced, busy) {
+        if (synced && !live && !busy) onClose()
     }
 
     Column(

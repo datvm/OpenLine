@@ -24,7 +24,7 @@ A leftover service token already saved on a phone still works if Access remains 
 
 ## Calls
 
-While "Keep this phone ready for calls" is on, a foreground service polls `/api/sync`. A ringing inbound call opens a full-screen incoming UI (and a self-managed phone-account connection when the system allows it).
+While "Keep this phone ready for calls" is on, a foreground service polls `/api/sync`. A ringing inbound call is posted to Android Telecom (`ConnectionService`) so it looks like a native phone call (status bar, CallStyle notification, lock screen), then this app answers the Twilio Voice media leg. Enable **Show incoming calls in the phone app** once so the OpenLine phone account is allowed. If Telecom rejects the account, the in-app full-screen incoming UI is the fallback.
 
 Answer does three things, in order:
 

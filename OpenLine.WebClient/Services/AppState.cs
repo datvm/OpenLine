@@ -118,6 +118,8 @@ public sealed class AppState : IAsyncDisposable
         {
             if (Voice.IsConnected || Voice.IsCalling)
                 return false;
+            if (IsEndedOrVoicemail(IncomingSyncedCall()?.Status) || IsEndedOrVoicemail(RingingCall?.Status))
+                return false;
             // This device already answered; keep the banner so the Voice SDK leg can connect.
             if (ClaimedInboundAwaitingAccept() is not null)
                 return true;
@@ -457,7 +459,7 @@ public sealed class AppState : IAsyncDisposable
                 return;
             }
 
-            ActionNotice = "Sending to voicemail…";
+            ActionNotice = "Sent to voicemail.";
             await IgnoreIncomingQuietlyAsync();
             Notify();
         }
@@ -1094,8 +1096,17 @@ public sealed class AppState : IAsyncDisposable
     {
         foreach (var call in calls)
         {
-            if (!string.IsNullOrEmpty(call.Id))
-                _calls[call.Id] = call;
+            if (string.IsNullOrEmpty(call.Id))
+                continue;
+            if (_calls.TryGetValue(call.Id, out var existing)
+                && IsEndedOrVoicemail(existing.Status)
+                && IsRingingStatus(call.Status)
+                && !IsNewer(call.UpdatedAt, existing.UpdatedAt))
+            {
+                continue;
+            }
+
+            _calls[call.Id] = call;
         }
 
         DropIncomingIfHandled();
@@ -1131,14 +1142,30 @@ public sealed class AppState : IAsyncDisposable
         string.Equals(status, "in-progress", StringComparison.OrdinalIgnoreCase)
         || string.Equals(status, "answered", StringComparison.OrdinalIgnoreCase);
 
+    private static bool IsRingingStatus(string? status) =>
+        string.Equals(status, "ringing", StringComparison.OrdinalIgnoreCase)
+        || string.Equals(status, "queued", StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsEndedOrVoicemail(string? status) =>
+        string.Equals(status, "voicemail", StringComparison.OrdinalIgnoreCase)
+        || string.Equals(status, "completed", StringComparison.OrdinalIgnoreCase)
+        || string.Equals(status, "canceled", StringComparison.OrdinalIgnoreCase)
+        || string.Equals(status, "cancelled", StringComparison.OrdinalIgnoreCase)
+        || string.Equals(status, "no-answer", StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsNewer(DateTimeOffset? incoming, DateTimeOffset? existing) =>
+        incoming is { } next && existing is { } prev && next > prev;
+
     private bool IncomingStillClaimable()
     {
         var call = IncomingSyncedCall();
         if (call is null)
-            return true;
+            return Voice.IsIncoming;
 
-        if (string.Equals(call.Status, "ringing", StringComparison.OrdinalIgnoreCase)
-            || string.Equals(call.Status, "queued", StringComparison.OrdinalIgnoreCase))
+        if (IsEndedOrVoicemail(call.Status))
+            return false;
+
+        if (IsRingingStatus(call.Status))
             return true;
 
         if (string.Equals(call.Status, "in-progress", StringComparison.OrdinalIgnoreCase)

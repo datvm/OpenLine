@@ -119,9 +119,16 @@ function parseDuration(raw: string | undefined): number | null {
 
 export const VOICEMAIL_PROMPT = "Please leave a message after the tone.";
 
+/** Silence before Record ends. Twilio's default 5s drops a caller who pauses after the beep. */
+export const VOICEMAIL_RECORD_TIMEOUT_SEC = 15;
+
 export function voicemailTwimlInner(origin: string, prompt: string, prefix: WebhookPrefix = "/twilio"): string {
   const recordingUrl = `${origin}${prefix}/voice/recording`;
-  return `<Say>${xmlEscape(prompt)}</Say><Record playBeep="true" maxLength="180" timeout="5" recordingStatusCallback="${xmlEscape(recordingUrl)}" recordingStatusCallbackMethod="POST"/>`;
+  const actionUrl = `${origin}${prefix}/voice/voicemail-complete`;
+  // action is required: without it Twilio hangs up at end of document (and did so
+  // immediately when this TwiML was sent inline via REST). finishOnKey="" so DTMF
+  // from the caller (Quo keypad, AMD) does not stop recording.
+  return `<Say>${xmlEscape(prompt)}</Say><Record playBeep="true" maxLength="180" timeout="${VOICEMAIL_RECORD_TIMEOUT_SEC}" finishOnKey="" action="${xmlEscape(actionUrl)}" method="POST" recordingStatusCallback="${xmlEscape(recordingUrl)}" recordingStatusCallbackMethod="POST"/>`;
 }
 
 export function voicemailTwimlXml(origin: string, prompt: string, prefix: WebhookPrefix = "/twilio"): string {
@@ -131,6 +138,42 @@ export function voicemailTwimlXml(origin: string, prompt: string, prefix: Webhoo
 function voicemailRecordTwiml(request: Request, env: Env, prompt: string): Response {
   const prefix = webhookPrefixOf(request);
   return twiml(voicemailTwimlInner(originOf(request, env, prefix), prompt, prefix));
+}
+
+/** TwiML document Twilio fetches after a REST redirect to voicemail. */
+export async function handleVoicemail(
+  request: Request,
+  env: Env,
+  params: Record<string, string>,
+): Promise<Response> {
+  const callSid = params.CallSid;
+  if (!callSid) {
+    return hangupTwiml();
+  }
+  const call = await getCallByTwilioSid(env.DB, callSid);
+  if (!call) {
+    return hangupTwiml();
+  }
+  if (call.status !== "voicemail" && call.status !== "no-answer") {
+    return emptyTwiml();
+  }
+  return voicemailRecordTwiml(request, env, VOICEMAIL_PROMPT);
+}
+
+/** Record `action`: recording finished (timeout, maxLength, or caller done). Then hang up. */
+export async function handleVoicemailComplete(
+  _request: Request,
+  env: Env,
+  params: Record<string, string>,
+): Promise<Response> {
+  const callSid = params.CallSid;
+  if (callSid) {
+    const call = await getCallByTwilioSid(env.DB, callSid);
+    if (call && call.status !== "voicemail" && call.status !== "no-answer") {
+      return emptyTwiml();
+    }
+  }
+  return twiml("<Say>Thank you. Goodbye.</Say><Hangup/>");
 }
 
 function clampRingTimeoutSec(value: number): number {
@@ -297,11 +340,17 @@ export async function redirectCallToVoicemail(
   env: Env,
   callSid: string,
   origin: string,
-  prompt: string,
+  _prompt: string,
   prefix?: WebhookPrefix,
 ): Promise<boolean> {
   const tel = prefix ? providerForPrefix(env, prefix) : await telForCallSid(env, callSid);
-  return tel.updateCall(callSid, { Twiml: voicemailTwimlXml(origin, prompt, prefix ?? tel.webhookPrefix) });
+  const webhook = prefix ?? tel.webhookPrefix;
+  // Url (not inline Twiml) so Record has a TwiML document and an action URL.
+  // Inline Twiml + Record without action hangs the PSTN caller immediately.
+  return tel.updateCall(callSid, {
+    Url: `${origin}${webhook}/voice/voicemail`,
+    Method: "POST",
+  });
 }
 
 export async function replaceCallTwiml(env: Env, callSid: string, twimlXml: string): Promise<boolean> {
@@ -481,7 +530,8 @@ export async function handleIncomingVoice(
  * Dial `action` after Answer (winner Dialed as one Client), the inbound ringing
  * park Dial (`?park=1`), and leftover Gather/Dial statuses from older park TwiML.
  * Park Dial completing after Answer must not Hangup the bridged call.
- * Still ringing → voicemail Record. Already claimed → empty TwiML.
+ * Park Dial racing with Send to voicemail must re-serve Record, not empty TwiML.
+ * Still ringing → voicemail Record. Already answered → empty TwiML.
  */
 export async function handleDialComplete(
   request: Request,
@@ -525,9 +575,13 @@ export async function handleDialComplete(
     return hangupTwiml();
   }
 
-  // Ringing-park Dial (`?park=1`) ended. After Answer/voicemail/hangup, do not
-  // treat this as the winner's Client Dial timing out.
+  // Ringing-park Dial (`?park=1`) ended. After Answer, do not treat this as the
+  // winner's Client Dial timing out. After Send to voicemail, REST-updating the
+  // parent aborts this Dial; empty TwiML here would hang up the Record.
   if (isParkDial) {
+    if (call.status === "voicemail" || call.status === "no-answer") {
+      return voicemailRecordTwiml(request, env, VOICEMAIL_PROMPT);
+    }
     if (call.status !== "ringing") {
       return emptyTwiml();
     }
@@ -568,6 +622,11 @@ export async function handleDialComplete(
   }
 
   if (call.status !== "ringing") {
+    // Empty TwiML hangs up. If Dial action races with a REST voicemail redirect
+    // (Play interrupted, or conference leave), re-serve Record so the caller stays.
+    if (call.status === "voicemail" || call.status === "no-answer") {
+      return voicemailRecordTwiml(request, env, VOICEMAIL_PROMPT);
+    }
     return emptyTwiml();
   }
 
@@ -590,8 +649,13 @@ async function releaseUnansweredConference(
   env: Env,
   call: CallRow,
 ): Promise<void> {
-  if (call.status === "voicemail" || call.status === "no-answer") {
-    await hangupTwilioCall(env, call.twilio_call_sid);
+  // Device/conference leave must not tear down an in-progress Record.
+  if (call.status === "voicemail") {
+    return;
+  }
+  if (call.status === "no-answer") {
+    const prefix = webhookPrefixOf(request);
+    await redirectCallToVoicemail(env, call.twilio_call_sid, originOf(request, env, prefix), VOICEMAIL_PROMPT, prefix);
     return;
   }
   if (call.status !== "in-progress" && call.status !== "ringing") {
@@ -604,8 +668,9 @@ async function releaseUnansweredConference(
   });
   if (!claimed) {
     const current = await getCallByTwilioSid(env.DB, call.twilio_call_sid);
-    if (current?.status === "voicemail" || current?.status === "no-answer") {
-      await hangupTwilioCall(env, call.twilio_call_sid);
+    if (current?.status === "no-answer") {
+      const prefix = webhookPrefixOf(request);
+      await redirectCallToVoicemail(env, call.twilio_call_sid, originOf(request, env, prefix), VOICEMAIL_PROMPT, prefix);
     }
     return;
   }
