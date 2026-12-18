@@ -23,6 +23,7 @@ public sealed class VoiceClient : IAsyncDisposable
     public string? IncomingParentCallSid { get; private set; }
     public string? Peer { get; private set; }
     public string? LastError { get; private set; }
+    public string MicrophonePermission { get; private set; } = "unknown";
     public DateTimeOffset? ConnectedAt { get; private set; }
 
     public void ClearError()
@@ -67,15 +68,34 @@ public sealed class VoiceClient : IAsyncDisposable
         try
         {
             var status = await _js.InvokeAsync<string>("openLineVoice.microphoneStatus");
-            return string.IsNullOrWhiteSpace(status) ? "prompt" : status.Trim();
+            return RememberMicrophone(status);
         }
         catch
         {
-            return "prompt";
+            return RememberMicrophone("prompt");
         }
     }
 
-    public Task RequestMicrophoneAsync() => _js.InvokeVoidAsync("openLineVoice.requestMicrophone").AsTask();
+    public async Task<string> RequestMicrophoneAsync()
+    {
+        var status = await _js.InvokeAsync<string>("openLineVoice.requestMicrophone");
+        return RememberMicrophone(status);
+    }
+
+    [JSInvokable]
+    public Task OnMicrophoneStatus(string status)
+    {
+        RememberMicrophone(status);
+        Notify();
+        return Task.CompletedTask;
+    }
+
+    private string RememberMicrophone(string? status)
+    {
+        var next = string.IsNullOrWhiteSpace(status) ? "prompt" : status.Trim().ToLowerInvariant();
+        MicrophonePermission = next;
+        return next;
+    }
 
     public Task StartRingtoneAsync() => _js.InvokeVoidAsync("openLineVoice.startRingtone").AsTask();
 
