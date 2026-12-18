@@ -779,7 +779,7 @@ export async function handleVoiceStatus(
   }
 
   if (mapped === "completed") {
-    await transitionCall(env.DB, call.twilio_call_sid, ["in-progress"], "completed", {
+    await transitionCall(env.DB, call.twilio_call_sid, ["in-progress", "ringing"], "completed", {
       updatedAt: now,
       endedAt: now,
       durationSec: duration,
@@ -788,9 +788,19 @@ export async function handleVoiceStatus(
   }
 
   if (mapped === "canceled") {
-    await transitionCall(env.DB, call.twilio_call_sid, ["ringing", "bot"], "canceled", {
+    await transitionCall(env.DB, call.twilio_call_sid, ["ringing", "bot", "in-progress"], "canceled", {
       updatedAt: now,
       endedAt: now,
+      durationSec: duration,
+    });
+    return new Response(null, { status: 204 });
+  }
+
+  if (mapped === "no-answer") {
+    await transitionCall(env.DB, call.twilio_call_sid, ["ringing", "in-progress"], "no-answer", {
+      updatedAt: now,
+      endedAt: now,
+      durationSec: duration,
     });
     return new Response(null, { status: 204 });
   }

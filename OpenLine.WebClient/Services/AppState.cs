@@ -130,6 +130,8 @@ public sealed class AppState : IAsyncDisposable
                 return false;
             if (IsEndedOrVoicemail(IncomingSyncedCall()?.Status) || IsEndedOrVoicemail(RingingCall?.Status))
                 return false;
+            if (IsAbandonedIncoming(IncomingSyncedCall()) || IsAbandonedIncoming(RingingCall))
+                return false;
             // This device already answered; keep the banner so the Voice SDK leg can connect.
             if (ClaimedInboundAwaitingAccept() is not null)
                 return true;
@@ -1360,6 +1362,43 @@ public sealed class AppState : IAsyncDisposable
         || string.Equals(status, "busy", StringComparison.OrdinalIgnoreCase)
         || string.Equals(status, "failed", StringComparison.OrdinalIgnoreCase);
 
+    /// <summary>
+    /// Ringing or a claimed in-progress row with no live Voice SDK invite. Stale
+    /// D1 rows must not resurrect the incoming banner on page load.
+    /// </summary>
+    private bool IsAbandonedIncoming(CallDto? call)
+    {
+        if (call is null)
+            return false;
+        if (Voice.IsIncoming || Voice.IsConnected || Voice.IsCalling)
+            return false;
+        var stamp = call.UpdatedAt ?? call.StartedAt;
+        if (IsRingingStatus(call.Status))
+            return !IsRecent(stamp, RingAbandonAfter);
+        if (string.Equals(call.Status, "in-progress", StringComparison.OrdinalIgnoreCase)
+            && string.Equals(call.AnsweredByIdentity, ClientIdentity, StringComparison.Ordinal))
+            return !IsRecent(stamp, VoiceAcceptWindow);
+        return false;
+    }
+
+    private TimeSpan RingAbandonAfter
+    {
+        get
+        {
+            var timeout = Me is { RingTimeoutSec: > 0 } ? Me.RingTimeoutSec : 25;
+            return TimeSpan.FromSeconds(Math.Max(60, timeout + 30));
+        }
+    }
+
+    private static readonly TimeSpan VoiceAcceptWindow = TimeSpan.FromSeconds(45);
+
+    private static bool IsRecent(DateTimeOffset? timestamp, TimeSpan window)
+    {
+        if (timestamp is null)
+            return false;
+        return DateTimeOffset.UtcNow - timestamp.Value.ToUniversalTime() <= window;
+    }
+
     private bool IsHandledAway(CallDto? call)
     {
         if (call is null)
@@ -1466,7 +1505,7 @@ public sealed class AppState : IAsyncDisposable
         if (call is null)
             return Voice.IsIncoming;
 
-        if (IsEndedOrVoicemail(call.Status) || IsHandledAway(call))
+        if (IsEndedOrVoicemail(call.Status) || IsHandledAway(call) || IsAbandonedIncoming(call))
             return false;
 
         if (IsRingingStatus(call.Status))
@@ -1493,11 +1532,20 @@ public sealed class AppState : IAsyncDisposable
         return RingingCall;
     }
 
-    private CallDto? ClaimedInboundAwaitingAccept() =>
-        Calls.FirstOrDefault(c =>
+    private CallDto? ClaimedInboundAwaitingAccept()
+    {
+        var match = Calls.FirstOrDefault(c =>
             string.Equals(c.Direction, "inbound", StringComparison.OrdinalIgnoreCase)
             && string.Equals(c.Status, "in-progress", StringComparison.OrdinalIgnoreCase)
             && string.Equals(c.AnsweredByIdentity, ClientIdentity, StringComparison.Ordinal));
+        if (match is null)
+            return null;
+        if (Voice.IsIncoming)
+            return match;
+        if (IsRecent(match.UpdatedAt ?? match.StartedAt, VoiceAcceptWindow))
+            return match;
+        return null;
+    }
 
     private string? IncomingParentSid() =>
         !string.IsNullOrEmpty(Voice.IncomingParentCallSid)
@@ -1562,7 +1610,7 @@ public sealed class AppState : IAsyncDisposable
     private void DropIncomingIfHandled()
     {
         var call = IncomingSyncedCall() ?? RingingCall;
-        if (call is not null && (IsEndedOrVoicemail(call.Status) || IsHandledAway(call)))
+        if (call is not null && (IsEndedOrVoicemail(call.Status) || IsHandledAway(call) || IsAbandonedIncoming(call)))
             CloseIncoming(call.TwilioCallSid);
 
         if (!Voice.IsIncoming || IncomingStillClaimable())

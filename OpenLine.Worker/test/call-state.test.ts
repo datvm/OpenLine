@@ -739,6 +739,50 @@ describe("dial-complete and sibling client legs", () => {
     expect(finished?.duration_sec).toBe(15);
     expect(finished?.answered_by_identity).toBe("alice_phone");
   });
+
+  it("ends a ringing inbound when the parent CallStatus is completed", async () => {
+    await insertCall(db, ringingCall("CA_parent_done", "inbound"));
+    const response = await handleVoiceStatus(new Request(`${ORIGIN}/twilio/voice/status`, { method: "POST" }), env, idleCtx(), {
+      CallSid: "CA_parent_done",
+      CallStatus: "completed",
+      CallDuration: "8",
+    });
+    expect(response.status).toBe(204);
+    const call = await getCallByTwilioSid(db, "CA_parent_done");
+    expect(call?.status).toBe("completed");
+    expect(call?.ended_at).toBeTruthy();
+    expect(call?.duration_sec).toBe(8);
+  });
+
+  it("cancels a claimed inbound when the parent CallStatus is canceled", async () => {
+    const owned = ringingCall("CA_parent_cancel", "inbound");
+    owned.status = "in-progress";
+    owned.answered_by_identity = "alice_phone";
+    owned.answered_by_email = "alice@example.com";
+    await insertCall(db, owned);
+    const response = await handleVoiceStatus(new Request(`${ORIGIN}/twilio/voice/status`, { method: "POST" }), env, idleCtx(), {
+      CallSid: "CA_parent_cancel",
+      CallStatus: "canceled",
+    });
+    expect(response.status).toBe(204);
+    const call = await getCallByTwilioSid(db, "CA_parent_cancel");
+    expect(call?.status).toBe("canceled");
+    expect(call?.ended_at).toBeTruthy();
+    expect(call?.answered_by_identity).toBe("alice_phone");
+  });
+
+  it("marks a claimed inbound no-answer when the parent never connected", async () => {
+    const owned = ringingCall("CA_parent_busy", "inbound");
+    owned.status = "in-progress";
+    owned.answered_by_identity = "alice_phone";
+    await insertCall(db, owned);
+    const response = await handleVoiceStatus(new Request(`${ORIGIN}/twilio/voice/status`, { method: "POST" }), env, idleCtx(), {
+      CallSid: "CA_parent_busy",
+      CallStatus: "busy",
+    });
+    expect(response.status).toBe(204);
+    expect((await getCallByTwilioSid(db, "CA_parent_busy"))?.status).toBe("no-answer");
+  });
 });
 
 function isReadableStream(value: unknown): value is ReadableStream {

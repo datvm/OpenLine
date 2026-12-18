@@ -949,10 +949,10 @@ export type CallTransitionExtras = {
  * or 204; no Record, R2, or push).
  *
  * Legal inbound transitions on the parent `twilio_call_sid`:
- *   ringing     → in-progress | no-answer | canceled | voicemail | bot
+ *   ringing     → in-progress | no-answer | canceled | voicemail | bot | completed
  *   bot         → in-progress | completed | canceled
  *   no-answer   → voicemail     (only after a recording is stored)
- *   in-progress → completed     (bridged winner, or Answer Dial that never connected)
+ *   in-progress → completed | canceled | no-answer
  *
  * `bot` is ConversationRelay on the parent Call (Twilio STT/TTS, text model).
  * Takeover is bot → in-progress, then Dial one Client. Twilio inbound park is
