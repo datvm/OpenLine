@@ -19,6 +19,13 @@ public static class Display
         if (string.IsNullOrWhiteSpace(e164))
             return "Unknown";
 
+        var trimmed = e164.Trim();
+        if (trimmed.StartsWith("client:", StringComparison.OrdinalIgnoreCase))
+        {
+            var identity = trimmed["client:".Length..].Trim();
+            return string.IsNullOrEmpty(identity) ? "OpenLine" : identity;
+        }
+
         var digits = PhoneKey(e164);
         if (digits.Length == 11 && digits[0] == '1')
             return $"({digits[1..4]}) {digits[4..7]}-{digits[7..11]}";

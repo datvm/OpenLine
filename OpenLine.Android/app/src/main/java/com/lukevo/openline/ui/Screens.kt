@@ -1,6 +1,7 @@
 package com.lukevo.openline.ui
 
 import android.Manifest
+import android.app.Activity
 import android.app.NotificationManager
 import android.content.Context
 import android.content.Intent
@@ -28,6 +29,7 @@ import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.Email
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.NavigationBar
@@ -81,13 +83,48 @@ fun AppRoot(repo: OpenLineRepository) {
     val context = LocalContext.current
     var tab by remember { mutableStateOf(Tab.Calls) }
     var threadId by remember { mutableStateOf<String?>(null) }
-    val mic = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
+    var showMicDialog by remember { mutableStateOf(false) }
+    val mic = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        showMicDialog = !granted
+    }
     val notifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
     LaunchedEffect(Unit) {
         if (Build.VERSION.SDK_INT >= 33) notifications.launch(Manifest.permission.POST_NOTIFICATIONS)
         if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
             mic.launch(Manifest.permission.RECORD_AUDIO)
+        } else {
+            showMicDialog = false
         }
+    }
+    if (showMicDialog) {
+        AlertDialog(
+            onDismissRequest = { showMicDialog = false },
+            title = { Text("Allow the microphone") },
+            text = {
+                Text("OpenLine needs the microphone so this phone can take incoming calls.")
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
+                            android.content.pm.PackageManager.PERMISSION_GRANTED
+                        ) {
+                            showMicDialog = false
+                            return@TextButton
+                        }
+                        val activity = context as? Activity
+                        if (activity?.shouldShowRequestPermissionRationale(Manifest.permission.RECORD_AUDIO) == true) {
+                            mic.launch(Manifest.permission.RECORD_AUDIO)
+                        } else {
+                            openAppDetails(context)
+                        }
+                    },
+                ) { Text("Set up") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showMicDialog = false }) { Text("Not now") }
+            },
+        )
     }
 
     if (me == null) {
@@ -715,6 +752,13 @@ private fun ToggleRow(label: String, checked: Boolean, onChange: (Boolean) -> Un
         Text(label, modifier = Modifier.weight(1f))
         Switch(checked = checked, onCheckedChange = onChange)
     }
+}
+
+private fun openAppDetails(context: Context) {
+    context.startActivity(
+        Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", context.packageName, null))
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+    )
 }
 
 private fun openFullScreenSettings(context: Context) {

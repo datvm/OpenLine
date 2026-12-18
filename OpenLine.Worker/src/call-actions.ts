@@ -12,6 +12,7 @@ import {
 } from "./db";
 import { isFabricAddress, providerForId, providerIdOf } from "./telephony";
 import {
+  clientIdentityFromTwilio,
   hangupTwilioCall,
   originOf,
   redirectCallToDialClient,
@@ -107,6 +108,11 @@ export async function answerCall(
 
   if (call.direction !== "inbound") {
     return conflict(call, "Only inbound calls can be answered this way.");
+  }
+
+  const originator = clientIdentityFromTwilio(call.from_e164 ?? undefined);
+  if (originator && originator === actor.identity) {
+    return conflict(call, "This call is from this device. Answer on another signed-in client.");
   }
 
   if (call.status === "bot") {

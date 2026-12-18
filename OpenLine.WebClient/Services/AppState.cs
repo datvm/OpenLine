@@ -65,6 +65,8 @@ public sealed class AppState : IAsyncDisposable
     /// with no banner.
     /// </summary>
     public bool VoiceNeedsGesture { get; private set; } = true;
+    public bool ShowMicSetup { get; private set; }
+    public string MicrophoneStatus { get; private set; } = "unknown";
     public bool PushEnabled { get; private set; }
     public string? ActionError { get; private set; }
     public string? ActionNotice { get; private set; }
@@ -117,6 +119,10 @@ public sealed class AppState : IAsyncDisposable
         get
         {
             if (Voice.IsConnected || Voice.IsCalling)
+                return false;
+            if (!string.IsNullOrEmpty(Voice.LastError))
+                return false;
+            if (PlacedByThisClient(IncomingSyncedCall()) || PlacedByThisClient(RingingCall))
                 return false;
             if (IsEndedOrVoicemail(IncomingSyncedCall()?.Status) || IsEndedOrVoicemail(RingingCall?.Status))
                 return false;
@@ -271,6 +277,7 @@ public sealed class AppState : IAsyncDisposable
         Notify();
 
         _ = RunLoopsAsync(_cts.Token);
+        _ = RefreshMicrophonePromptAsync();
     }
 
     public async Task EnsureVoiceRegisteredAsync()
@@ -575,6 +582,92 @@ public sealed class AppState : IAsyncDisposable
     }
 
     public Task SetMutedAsync(bool muted) => Voice.MuteAsync(muted);
+
+    public async Task RefreshMicrophonePromptAsync()
+    {
+        var status = await Voice.GetMicrophoneStatusAsync();
+        MicrophoneStatus = status;
+        if (string.Equals(status, "granted", StringComparison.OrdinalIgnoreCase))
+        {
+            ShowMicSetup = false;
+            if (Voice.IsInitialized && !Voice.IsRegistered)
+            {
+                try
+                {
+                    await EnsureVoiceRegisteredAsync();
+                }
+                catch
+                {
+                    VoiceNeedsGesture = true;
+                }
+            }
+            Notify();
+            return;
+        }
+
+        ShowMicSetup = true;
+        Notify();
+    }
+
+    public async Task AllowMicrophoneAsync()
+    {
+        ActionError = null;
+        try
+        {
+            await Voice.RequestMicrophoneAsync();
+            MicrophoneStatus = "granted";
+            ShowMicSetup = false;
+            Notify();
+            await EnsureVoiceRegisteredAsync();
+        }
+        catch (Exception ex)
+        {
+            MicrophoneStatus = "denied";
+            ShowMicSetup = true;
+            ActionError = string.IsNullOrWhiteSpace(ex.Message)
+                ? "Allow the microphone in the browser so this device can take incoming calls."
+                : ex.Message;
+            Notify();
+        }
+    }
+
+    public void DismissMicSetup()
+    {
+        ShowMicSetup = false;
+        Notify();
+    }
+
+    public async Task DismissCallChromeAsync()
+    {
+        Voice.ClearError();
+        ActionError = null;
+        ActionNotice = null;
+        await IgnoreIncomingQuietlyAsync();
+        try
+        {
+            await Voice.StopRingtoneAsync();
+        }
+        catch
+        {
+            // ignore
+        }
+        Notify();
+    }
+
+    public async Task SyncIncomingRingAsync(bool ringing)
+    {
+        try
+        {
+            if (ringing)
+                await Voice.StartRingtoneAsync();
+            else
+                await Voice.StopRingtoneAsync();
+        }
+        catch
+        {
+            // Autoplay may block until a gesture; the mic prompt covers that.
+        }
+    }
 
     public async Task SetSelectedFromAsync(string? e164)
     {
@@ -1246,6 +1339,15 @@ public sealed class AppState : IAsyncDisposable
 
     private static bool IsNewer(DateTimeOffset? incoming, DateTimeOffset? existing) =>
         incoming is { } next && existing is { } prev && next > prev;
+
+    private bool PlacedByThisClient(CallDto? call)
+    {
+        if (call is null || string.IsNullOrEmpty(ClientIdentity))
+            return false;
+        var from = call.FromE164 ?? "";
+        return from.Equals($"client:{ClientIdentity}", StringComparison.OrdinalIgnoreCase)
+            || from.Equals(ClientIdentity, StringComparison.OrdinalIgnoreCase);
+    }
 
     private bool IncomingStillClaimable()
     {

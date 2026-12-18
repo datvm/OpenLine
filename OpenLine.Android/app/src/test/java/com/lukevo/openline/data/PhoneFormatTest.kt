@@ -1,7 +1,9 @@
 package com.lukevo.openline.data
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class PhoneFormatTest {
@@ -26,6 +28,13 @@ class PhoneFormatTest {
     fun shortInputIsRejected() {
         assertNull(PhoneFormat.tryE164("555"))
         assertNull(PhoneFormat.tryE164(""))
+    }
+
+    @Test
+    fun clientIdentityIsNotAPhoneNumber() {
+        assertEquals("alice_web_ab12", PhoneFormat.phone("client:alice_web_ab12"))
+        assertTrue(PhoneFormat.isFromIdentity("client:alice_web_ab12", "alice_web_ab12"))
+        assertFalse(PhoneFormat.isFromIdentity("client:alice_web_ab12", "bob_phone"))
     }
 
     @Test

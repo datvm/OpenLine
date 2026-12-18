@@ -254,7 +254,7 @@ async function handleTelephony(
     case "/voice/recording":
       return handleRecording(request, env, ctx, params);
     case "/voice/outbound":
-      return handleOutboundVoice(request, env, params);
+      return handleOutboundVoice(request, env, ctx, params);
     case "/voice/join-device":
       return handleJoinDevice(request, env);
     case "/sms/incoming":

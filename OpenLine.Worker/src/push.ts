@@ -172,7 +172,11 @@ function formatPhone(value: unknown): string {
   if (typeof value !== "string" || value.trim() === "") {
     return "Unknown";
   }
-  const digits = value.replace(/\D/g, "");
+  const trimmed = value.trim();
+  if (/^client:/i.test(trimmed)) {
+    return trimmed.replace(/^client:/i, "") || "OpenLine";
+  }
+  const digits = trimmed.replace(/\D/g, "");
   if (digits.length === 11 && digits.startsWith("1")) {
     return `(${digits.slice(1, 4)}) ${digits.slice(4, 7)}-${digits.slice(7)}`;
   }
@@ -258,7 +262,7 @@ function vapidFromEnv(env: Env): Vapid | null {
   return { publicKey, privateKey, subject };
 }
 
-export async function notifyAll(env: Env, payload: PushPayload): Promise<void> {
+export async function notifyAll(env: Env, payload: PushPayload, exceptIdentity?: string | null): Promise<void> {
   const vapid = vapidFromEnv(env);
   if (!vapid) {
     console.error(JSON.stringify({ message: "web push skipped: missing VAPID secrets" }));
@@ -267,8 +271,11 @@ export async function notifyAll(env: Env, payload: PushPayload): Promise<void> {
 
   let clients;
   try {
+    const skip = (exceptIdentity ?? "").trim();
     const subscribed = await listPushClients(env.DB);
-    clients = subscribed.filter((client) => userReceivesPush(client, payload.type));
+    clients = subscribed.filter(
+      (client) => userReceivesPush(client, payload.type) && (!skip || client.identity !== skip),
+    );
   } catch (error) {
     console.error(
       JSON.stringify({

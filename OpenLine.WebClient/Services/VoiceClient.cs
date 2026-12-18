@@ -62,6 +62,25 @@ public sealed class VoiceClient : IAsyncDisposable
 
     public Task DisarmAutoAcceptAsync() => _js.InvokeVoidAsync("openLineVoice.disarmAutoAccept").AsTask();
 
+    public async Task<string> GetMicrophoneStatusAsync()
+    {
+        try
+        {
+            var status = await _js.InvokeAsync<string>("openLineVoice.microphoneStatus");
+            return string.IsNullOrWhiteSpace(status) ? "prompt" : status.Trim();
+        }
+        catch
+        {
+            return "prompt";
+        }
+    }
+
+    public Task RequestMicrophoneAsync() => _js.InvokeVoidAsync("openLineVoice.requestMicrophone").AsTask();
+
+    public Task StartRingtoneAsync() => _js.InvokeVoidAsync("openLineVoice.startRingtone").AsTask();
+
+    public Task StopRingtoneAsync() => _js.InvokeVoidAsync("openLineVoice.stopRingtone").AsTask();
+
     public async Task UnregisterAsync()
     {
         try
@@ -185,6 +204,8 @@ public sealed class VoiceClient : IAsyncDisposable
     public Task OnError(string message)
     {
         LastError = string.IsNullOrWhiteSpace(message) ? "Voice error" : message;
+        if (!IsConnected)
+            ResetCall();
         Notify();
         return Task.CompletedTask;
     }
