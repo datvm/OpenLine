@@ -78,6 +78,7 @@ import {
   handleRecording,
   handleSmsStatus,
   handleVoiceStatus,
+  handleAnswerBridge,
   handleVoicemail,
   handleVoicemailComplete,
   parseFormParams,
@@ -247,6 +248,8 @@ async function handleTelephony(
       return handleVoiceStatus(request, env, ctx, params);
     case "/voice/relay-action":
       return handleRelayAction(env, ctx, params);
+    case "/voice/answer-bridge":
+      return handleAnswerBridge(request, env, params);
     case "/voice/voicemail":
       return handleVoicemail(request, env, params);
     case "/voice/voicemail-complete":

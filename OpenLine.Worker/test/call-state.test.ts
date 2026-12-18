@@ -20,9 +20,11 @@ import {
   handleVoiceStatus,
   handleVoicemail,
   handleVoicemailComplete,
+  handleAnswerBridge,
   parkCallerTwiml,
   ringingParkTwiml,
   voicemailTwimlXml,
+  PARK_DIAL_POLL_SEC,
   PARK_QUEUE_NAME,
   VOICEMAIL_PROMPT,
   VOICEMAIL_RECORD_TIMEOUT_SEC,
@@ -261,6 +263,8 @@ describe("TwiML builders", () => {
     expect(xml).toBe(
       `<?xml version="1.0" encoding="UTF-8"?><Response><Dial answerOnBridge="true" timeout="25" action="${ORIGIN}/twilio/voice/dial-complete?park=1" method="POST"><Queue>${PARK_QUEUE_NAME}</Queue></Dial></Response>`,
     );
+    const polled = ringingParkTwiml(ORIGIN, "/twilio", PARK_DIAL_POLL_SEC);
+    expect(await polled.text()).toContain(`timeout="${PARK_DIAL_POLL_SEC}"`);
     expect(xml.startsWith(`<?xml version="1.0" encoding="UTF-8"?><Response><Dial answerOnBridge="true"`)).toBe(true);
     expect(xml).not.toContain("<Play");
     expect(xml).not.toContain("<Say");
@@ -416,7 +420,7 @@ describe("inbound park, answer, hangup, voicemail, and timeout", () => {
     expect(xml).toContain('<Dial answerOnBridge="true"');
     expect(xml).toContain(`<Queue>${PARK_QUEUE_NAME}</Queue>`);
     expect(xml).toContain(`${ORIGIN}/twilio/voice/dial-complete?park=1`);
-    expect(xml).toContain('timeout="25"');
+    expect(xml).toContain(`timeout="${PARK_DIAL_POLL_SEC}"`);
     expect(xml).not.toContain("<Play");
     expect(xml).not.toContain("<Say");
     expect(xml).not.toContain("<Pause");
@@ -433,10 +437,11 @@ describe("inbound park, answer, hangup, voicemail, and timeout", () => {
     expect(twilioUpdates(captured)).toHaveLength(0);
   });
 
-  it("uses the household ring timeout on the inbound Dial", async () => {
+  it("keeps the park Dial poll independent of household ring timeout", async () => {
     await db.prepare(`UPDATE settings SET value = ? WHERE key = 'ring_timeout_sec'`).bind("40").run();
     const { xml } = await park("CA_timeout_attr");
-    expect(xml).toContain('timeout="40"');
+    expect(xml).toContain(`timeout="${PARK_DIAL_POLL_SEC}"`);
+    expect(xml).not.toContain('timeout="40"');
   });
 
   it("claims ringing for the first answer and returns 409 to the second client", async () => {
@@ -456,10 +461,11 @@ describe("inbound park, answer, hangup, voicemail, and timeout", () => {
     expect(loser.answeredByIdentity).toBe(winner.call.answeredByIdentity);
     expect(["alice_phone", "bob_phone"]).toContain(winner.call.answeredByIdentity);
 
-    const dials = twilioUpdates(captured).map((call) => form(call).get("Twiml") ?? "");
-    expect(dials).toHaveLength(1);
-    expect(dials[0]).toContain(`<Identity>${winner.call.answeredByIdentity}</Identity>`);
-    expect(dials[0]).toContain(`${ORIGIN}/twilio/voice/dial-complete`);
+    const updates = twilioUpdates(captured).map((call) => form(call));
+    expect(updates).toHaveLength(1);
+    expect(updates[0]!.get("Url")).toBe(`${ORIGIN}/twilio/voice/answer-bridge`);
+    expect(updates[0]!.get("Method")).toBe("POST");
+    expect(updates[0]!.get("Twiml")).toBeNull();
 
     gate.release();
     await Promise.all(gate.tasks);
@@ -546,11 +552,11 @@ describe("inbound park, answer, hangup, voicemail, and timeout", () => {
     await Promise.all(gate.tasks);
     expect((await getCallByTwilioSid(db, claimed.sid))?.status).toBe("in-progress");
     expect(twilioUpdates(captured)).toHaveLength(updatesBeforeTimeout);
-    const laterTwiml = twilioUpdates(captured)
+    const later = twilioUpdates(captured)
       .slice(updatesBeforeTimeout - 1)
-      .map((call) => form(call).get("Twiml") ?? "");
-    expect(laterTwiml.some((xml) => xml.includes("<Record"))).toBe(false);
-    expect(laterTwiml.some((xml) => xml.includes("<Identity>alice_phone</Identity>"))).toBe(true);
+      .map((call) => form(call));
+    expect(later.some((update) => (update.get("Twiml") ?? "").includes("<Record"))).toBe(false);
+    expect(later.some((update) => update.get("Url") === `${ORIGIN}/twilio/voice/answer-bridge`)).toBe(true);
   });
 });
 
@@ -627,7 +633,7 @@ describe("dial-complete and sibling client legs", () => {
     expect((await getCallByTwilioSid(db, "CA_in_owned"))?.status).toBe("completed");
   });
 
-  it("sends park Dial timeout to voicemail while ringing and ignores it after Answer", async () => {
+  it("sends park Dial timeout to voicemail while ringing and Dials the Client after Answer", async () => {
     await insertCall(db, ringingCall("CA_park_timeout", "inbound"));
     const recorded = await handleDialComplete(
       new Request(`${ORIGIN}/twilio/voice/dial-complete?park=1`, { method: "POST" }),
@@ -644,16 +650,63 @@ describe("dial-complete and sibling client legs", () => {
     owned.status = "in-progress";
     owned.answered_by_identity = "alice_phone";
     await insertCall(db, owned);
-    const ignored = await handleDialComplete(
+    const bridged = await handleDialComplete(
       new Request(`${ORIGIN}/twilio/voice/dial-complete?park=1`, { method: "POST" }),
       env,
       { CallSid: "CA_park_owned", DialCallStatus: "no-answer" },
     );
-    const ignoredXml = await ignored.text();
-    expect(ignoredXml).not.toContain("<Hangup/>");
-    expect(ignoredXml).not.toContain("<Record");
+    const bridgedXml = await bridged.text();
+    expect(bridgedXml).toContain("<Identity>alice_phone</Identity>");
+    expect(bridgedXml).toContain('answerOnBridge="true"');
+    expect(bridgedXml).toContain(`${ORIGIN}/twilio/voice/dial-complete`);
+    expect(bridgedXml).not.toContain("<Hangup/>");
+    expect(bridgedXml).not.toContain("<Record");
+    expect(bridgedXml).not.toMatch(/<Response>\s*<\/Response>/);
     expect((await getCallByTwilioSid(db, "CA_park_owned"))?.status).toBe("in-progress");
     expect((await getCallByTwilioSid(db, "CA_park_owned"))?.answered_by_identity).toBe("alice_phone");
+  });
+
+  it("re-parks a still-ringing poll Dial until household ring timeout", async () => {
+    const fresh = ringingCall("CA_park_poll", "inbound");
+    fresh.started_at = new Date().toISOString();
+    fresh.updated_at = fresh.started_at;
+    await insertCall(db, fresh);
+    const polled = await handleDialComplete(
+      new Request(`${ORIGIN}/twilio/voice/dial-complete?park=1`, { method: "POST" }),
+      env,
+      { CallSid: "CA_park_poll", DialCallStatus: "no-answer" },
+    );
+    const xml = await polled.text();
+    expect(xml).toContain(`<Queue>${PARK_QUEUE_NAME}</Queue>`);
+    expect(xml).toContain(`timeout="${PARK_DIAL_POLL_SEC}"`);
+    expect(xml).toContain(`${ORIGIN}/twilio/voice/dial-complete?park=1`);
+    expect(xml).not.toContain("<Record");
+    expect(xml).not.toContain("<Client");
+    expect((await getCallByTwilioSid(db, "CA_park_poll"))?.status).toBe("ringing");
+  });
+
+  it("serves Dial Client TwiML from the Answer REST redirect document", async () => {
+    const owned = ringingCall("CA_bridge", "inbound");
+    owned.status = "in-progress";
+    owned.answered_by_identity = "alice_phone";
+    await insertCall(db, owned);
+    const served = await handleAnswerBridge(
+      new Request(`${ORIGIN}/twilio/voice/answer-bridge`, { method: "POST" }),
+      env,
+      { CallSid: "CA_bridge" },
+    );
+    const xml = await served.text();
+    expect(xml).toContain("<Identity>alice_phone</Identity>");
+    expect(xml).toContain(`${ORIGIN}/twilio/voice/dial-complete`);
+    expect(xml).not.toContain("park=1");
+
+    await insertCall(db, ringingCall("CA_still_ringing", "inbound"));
+    const ringing = await handleAnswerBridge(
+      new Request(`${ORIGIN}/twilio/voice/answer-bridge`, { method: "POST" }),
+      env,
+      { CallSid: "CA_still_ringing" },
+    );
+    expect(await ringing.text()).toMatch(/<Response>\s*<\/Response>/);
   });
 
   it("re-serves Record when park Dial-complete races with Send to voicemail", async () => {
@@ -980,11 +1033,10 @@ describe("same-account client-to-client loopback", () => {
     );
     expect(other.status).toBe(200);
     expect((await getCallByTwilioSid(db, "CA_intercom_answer"))?.answered_by_identity).toBe("bob_phone");
-    const dial = twilioUpdates(captured)
-      .map((call) => form(call).get("Twiml") ?? "")
-      .find((xml) => xml.includes("<Identity>bob_phone</Identity>"));
-    expect(dial).toBeTruthy();
-    expect(dial).toContain('answerOnBridge="true"');
-    expect(dial).not.toContain("<Identity>alice_phone</Identity>");
+    const update = twilioUpdates(captured)
+      .map((call) => form(call))
+      .find((body) => body.get("Url") === `${ORIGIN}/twilio/voice/answer-bridge`);
+    expect(update?.get("Method")).toBe("POST");
+    expect(update?.get("Twiml")).toBeNull();
   });
 });
