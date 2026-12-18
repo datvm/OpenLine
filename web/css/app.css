@@ -746,6 +746,61 @@ main:focus, main:focus-visible {
     flex-wrap: wrap;
 }
 
+.banner-with-audio {
+    flex-wrap: wrap;
+}
+
+.banner-audio {
+    flex: 1 1 100%;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    gap: 0.45rem 0.85rem;
+    min-width: 0;
+}
+
+.banner-audio-device {
+    display: flex;
+    align-items: center;
+    gap: 0.4rem;
+    min-width: 0;
+}
+
+.banner-audio-device span {
+    flex-shrink: 0;
+    font-size: 0.75rem;
+    font-weight: 600;
+}
+
+.banner-audio-device .ol-select {
+    flex: 1;
+    min-width: 0;
+    max-width: none;
+    height: 32px;
+    font-size: 12px;
+    font-weight: 500;
+}
+
+.banner-audio-device input[type="range"] {
+    width: 72px;
+    flex-shrink: 0;
+    accent-color: currentColor;
+}
+
+.banner-incoming .banner-audio-device .ol-select {
+    background: var(--ol-bg);
+}
+
+.banner-incall .banner-audio-device .ol-select {
+    background: rgb(255 255 255 / 0.12);
+    border-color: rgb(255 255 255 / 0.28);
+    color: inherit;
+}
+
+.banner-incall .banner-audio-device .ol-select option {
+    color: var(--ol-text);
+    background: var(--ol-bg);
+}
+
 .banner-actions .ol-solid,
 .banner-actions .os-secondary,
 .banner-actions .ol-danger-btn {
@@ -1214,6 +1269,14 @@ main:focus, main:focus-visible {
     .ol-select {
         font-size: 12px;
         max-width: 200px;
+    }
+
+    .banner-audio {
+        grid-template-columns: 1fr;
+    }
+
+    .banner-audio-device input[type="range"] {
+        width: 88px;
     }
 
     .ol-account-name {
