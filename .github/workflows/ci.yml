@@ -38,3 +38,4 @@ jobs:
           dotnet-version: 10.0.x
       # Source Link rejects SHA-256 commit ids as SourceRoot.RevisionId.
       - run: dotnet publish OpenLine.WebClient/OpenLine.WebClient.csproj -c Release --nologo -p:EnableSourceControlManagerQueries=false
+      - run: dotnet build OpenLine.TwilioTestCall/OpenLine.TwilioTestCall.csproj -c Release --nologo -p:EnableSourceControlManagerQueries=false

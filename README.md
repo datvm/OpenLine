@@ -2,7 +2,7 @@
 
 OpenLine is a self-hosted household phone: Twilio **or** SignalWire (one provider at a time), several numbers on that provider, shared SMS and call history, a web PWA, and optional Android. Household members pick which line to call or SMS from. Multiple people and devices share one inbox per other party — receive and place calls, send SMS, and (Twilio only) optionally let an AI assistant handle a call. It is generally runnable on Cloudflare Workers Free (D1 + R2; no Durable Objects). Cloudflare Access is login (passkeys on the web; Android types only the Worker URL, then Access passkey, then a Worker-issued app token). The Worker coordinates the carrier; human call audio stays on the device.
 
-Worker setup, secrets, Access, and Twilio webhooks: [OpenLine.Worker/README.md](OpenLine.Worker/README.md). Android: [OpenLine.Android/README.md](OpenLine.Android/README.md).
+Worker setup, secrets, Access, and Twilio webhooks: [OpenLine.Worker/README.md](OpenLine.Worker/README.md). Android: [OpenLine.Android/README.md](OpenLine.Android/README.md). PSTN inbound test call: [OpenLine.TwilioTestCall/README.md](OpenLine.TwilioTestCall/README.md).
 
 ## Layout
 
@@ -11,6 +11,7 @@ Worker setup, secrets, Access, and Twilio webhooks: [OpenLine.Worker/README.md](
 | `OpenLine.Worker` | Cloudflare Worker. Twilio or SignalWire webhooks, D1, R2 voicemail, Web Push, Voice access tokens. |
 | `OpenLine.WebClient` | Blazor WebAssembly PWA (Calls, Messages, Voicemail, Settings). |
 | `OpenLine.Android` | Optional native phone for the same Worker API. |
+| `OpenLine.TwilioTestCall` | Optional .NET console: PSTN test call into a household DID (play MP3, save recording). |
 
 ## Prerequisites
 
