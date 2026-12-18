@@ -27,13 +27,13 @@ else if (!string.IsNullOrEmpty(State.ActionNotice))
             <div class="banner-title">@Display.Phone(State.IncomingCallerDisplay)</div>
         </div>
         <div class="banner-actions">
-            <button type="button" class="btn primary" @onclick="AnswerAsync">Answer</button>
+            <button type="button" class="ol-solid" @onclick="AnswerAsync">Answer</button>
             @if (State.AssistantAvailable)
             {
-                <button type="button" class="btn" @onclick="AssistantAsync">Assistant</button>
+                <button type="button" class="os-secondary" @onclick="AssistantAsync">Assistant</button>
             }
-            <button type="button" class="btn danger" @onclick="EndCallAsync">End call</button>
-            <button type="button" class="btn" @onclick="VoicemailAsync">Voicemail</button>
+            <button type="button" class="ol-danger-btn" @onclick="EndCallAsync">End call</button>
+            <button type="button" class="os-secondary" @onclick="VoicemailAsync">Voicemail</button>
         </div>
     </div>
 }
@@ -53,11 +53,11 @@ else if (State.Voice.IsConnected || State.Voice.IsCalling)
         <div class="banner-actions">
             @if (State.Voice.IsConnected)
             {
-                <button type="button" class="btn" @onclick="ToggleMuteAsync">
+                <button type="button" class="os-secondary" @onclick="ToggleMuteAsync">
                     @(State.Voice.IsMuted ? "Unmute" : "Mute")
                 </button>
             }
-            <button type="button" class="btn danger" @onclick="HangupAsync">Hang up</button>
+            <button type="button" class="ol-danger-btn" @onclick="HangupAsync">Hang up</button>
         </div>
     </div>
 }
@@ -84,8 +84,8 @@ else if (State.BotCall is { } bot)
             }
         </div>
         <div class="banner-actions">
-            <button type="button" class="btn primary" @onclick="TakeOverAsync">Take over</button>
-            <button type="button" class="btn danger" @onclick="EndBotAsync">End call</button>
+            <button type="button" class="ol-solid" @onclick="TakeOverAsync">Take over</button>
+            <button type="button" class="ol-danger-btn" @onclick="EndBotAsync">End call</button>
         </div>
     </div>
 }

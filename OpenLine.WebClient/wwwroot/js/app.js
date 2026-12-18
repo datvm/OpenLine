@@ -41,5 +41,19 @@
     });
   }
 
-  global.openLineApp = { isVisible, subscribeVisibility, deviceLabel, watchVoicePresence };
+  function scrollToBottom(el) {
+    if (!el) return;
+    el.scrollTop = el.scrollHeight;
+  }
+
+  function signOut() {
+    const host = location.hostname;
+    if (host === 'localhost' || host === '127.0.0.1') {
+      location.reload();
+      return;
+    }
+    location.href = '/cdn-cgi/access/logout';
+  }
+
+  global.openLineApp = { isVisible, subscribeVisibility, deviceLabel, watchVoicePresence, scrollToBottom, signOut };
 })(window);

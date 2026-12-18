@@ -1,0 +1,48 @@
+@inject AppState State
+@implements IDisposable
+
+<details class="ol-account">
+    <summary>
+        <span class="ol-useravatar">@Initials</span>
+        <span class="ol-account-name">@DisplayName</span>
+        <Icon Name="chevron-down" />
+    </summary>
+    <div class="ol-accountmenu">
+        <a href="/settings">
+            <Icon Name="settings" />
+            Settings
+        </a>
+        <button type="button" @onclick="SignOutAsync">
+            <Icon Name="log-out" />
+            Sign out
+        </button>
+    </div>
+</details>
+
+@code {
+    private string DisplayName
+    {
+        get
+        {
+            if (!string.IsNullOrWhiteSpace(State.Me?.Name))
+                return State.Me.Name;
+            var email = State.Me?.Email;
+            if (string.IsNullOrWhiteSpace(email))
+                return "Account";
+            var at = email.IndexOf('@');
+            return at > 0 ? email[..at] : email;
+        }
+    }
+
+    private string Initials => Display.Initials(State.Me?.Name, State.Me?.Email) is { Length: > 0 } value
+        ? value
+        : "OL";
+
+    protected override void OnInitialized() => State.Changed += OnChanged;
+
+    private void OnChanged() => InvokeAsync(StateHasChanged);
+
+    private Task SignOutAsync() => State.SignOutAsync();
+
+    public void Dispose() => State.Changed -= OnChanged;
+}

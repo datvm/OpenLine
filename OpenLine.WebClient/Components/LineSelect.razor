@@ -1,0 +1,26 @@
+@inject AppState State
+@implements IDisposable
+
+@if (State.Numbers.Count > 0)
+{
+    <select class="ol-select" aria-label="Select phone number" value="@State.SelectedFrom" @onchange="OnChange">
+        @foreach (var line in State.Numbers)
+        {
+            var count = State.LineNewCount(line.E164);
+            <option value="@line.E164">
+                @Display.Phone(line.E164)@(count > 0 ? $" · {count} new" : "")
+            </option>
+        }
+    </select>
+}
+
+@code {
+    protected override void OnInitialized() => State.Changed += OnChanged;
+
+    private void OnChanged() => InvokeAsync(StateHasChanged);
+
+    private Task OnChange(ChangeEventArgs e) =>
+        State.SetSelectedFromAsync(e.Value as string);
+
+    public void Dispose() => State.Changed -= OnChanged;
+}

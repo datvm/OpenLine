@@ -44,6 +44,9 @@ public sealed class ApiClient
             _http.DefaultRequestHeaders.TryAddWithoutValidation("X-OpenLine-Client", identity);
     }
 
+    public Task LogoutAsync(CancellationToken ct = default) =>
+        SendAsync<object>(HttpMethod.Post, "api/logout", ct: ct);
+
     public Task<MeDto?> GetMeAsync(CancellationToken ct = default) =>
         SendAsync<MeDto>(HttpMethod.Get, "api/me", core: true, ct: ct);
 

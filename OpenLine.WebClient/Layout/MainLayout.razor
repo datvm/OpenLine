@@ -2,43 +2,17 @@
 @inject AppState State
 @implements IDisposable
 
-<div class="app-shell">
-    <header class="app-header">
-        <div class="brand">OpenLine</div>
-        @if (State.Me?.Name is { Length: > 0 } name)
-        {
-            <div class="header-meta">@name</div>
-        }
-        else if (State.Me?.Email is { Length: > 0 } email)
-        {
-            <div class="header-meta">@email</div>
-        }
+<div class="ol-app">
+    <header class="ol-top">
+        <a class="ol-brand" href="/">
+            <span class="ol-logo"><Icon Name="phone" Stroke="2.5" /></span>
+            OpenLine
+        </a>
+        <LineSelect />
+        <AccountMenu />
     </header>
-
     <CallChrome />
-
-    <nav class="app-nav" aria-label="Main">
-        <NavLink href="/" Match="NavLinkMatch.All">Calls</NavLink>
-        <NavLink href="/messages">
-            Messages
-            @if (State.UnreadConversationCount > 0)
-            {
-                <span class="nav-count">@State.UnreadConversationCount</span>
-            }
-        </NavLink>
-        <NavLink href="/voicemail">
-            Voicemail
-            @if (State.UnheardVoicemailCount > 0)
-            {
-                <span class="nav-count">@State.UnheardVoicemailCount</span>
-            }
-        </NavLink>
-        <NavLink href="/settings">Settings</NavLink>
-    </nav>
-
-    <main class="app-main">
-        @Body
-    </main>
+    @Body
 </div>
 
 @code {

@@ -1,0 +1,39 @@
+@inject AppState State
+@inject NavigationManager Nav
+
+<div class="ol-convhead">
+    <a class="ol-icon ol-back" href="/" aria-label="Back"><Icon Name="arrow-left" /></a>
+    <span class="ol-avatar"><Icon Name="message-square" /></span>
+    <div class="ol-person">
+        <strong>New conversation</strong>
+        <small>@(string.IsNullOrEmpty(State.SelectedFrom) ? "" : $"Send from {Display.Phone(State.SelectedFrom)}")</small>
+    </div>
+</div>
+<div class="ol-timeline">
+    <form class="ol-newform" @onsubmit="ContinueAsync" @onsubmit:preventDefault>
+        <input aria-label="Recipient phone number" placeholder="Phone number" type="tel" inputmode="tel" autocomplete="tel" @bind="_number" @bind:event="oninput" required />
+        <button type="submit" class="ol-solid">Continue</button>
+    </form>
+    @if (!string.IsNullOrEmpty(_error))
+    {
+        <p class="field-error">@_error</p>
+    }
+</div>
+
+@code {
+    private string _number = "";
+    private string? _error;
+
+    private void ContinueAsync()
+    {
+        _error = null;
+        if (!Display.TryNormalizeE164(_number, out var e164))
+        {
+            _error = "Enter a number in E.164, for example +15551234567.";
+            return;
+        }
+
+        var existing = State.ConversationByPeer(e164);
+        Nav.NavigateTo(existing is not null ? $"/messages/{existing.Id}" : $"/with/{Uri.EscapeDataString(e164)}");
+    }
+}

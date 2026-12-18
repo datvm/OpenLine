@@ -1,0 +1,29 @@
+@inherits LayoutComponentBase
+@inject AppState State
+@implements IDisposable
+
+<div class="ol-app os-shell">
+    <header class="ol-top">
+        <a class="ol-brand" href="/">
+            <span class="ol-logo"><Icon Name="phone" Stroke="2.5" /></span>
+            OpenLine
+        </a>
+        <a class="os-back" href="/">
+            <Icon Name="arrow-left" />
+            <span>Back to inbox</span>
+        </a>
+        <AccountMenu />
+    </header>
+    <CallChrome />
+    @Body
+</div>
+
+@code {
+    protected override void OnInitialized() => State.Changed += OnChanged;
+
+    protected override async Task OnInitializedAsync() => await State.InitializeAsync();
+
+    private void OnChanged() => InvokeAsync(StateHasChanged);
+
+    public void Dispose() => State.Changed -= OnChanged;
+}

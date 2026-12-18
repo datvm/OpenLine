@@ -1,301 +1,317 @@
 @inject AppState State
 
-<div class="page-tabs" role="tablist" aria-label="Admin Config">
-    <button type="button" role="tab" aria-selected="@(_section == "provider")" @onclick='() => Show("provider")'>Provider</button>
-    <button type="button" role="tab" aria-selected="@(_section == "owners")" @onclick='() => Show("owners")'>Owners</button>
-    <button type="button" role="tab" aria-selected="@(_section == "push")" @onclick='() => Show("push")'>Push</button>
-    <button type="button" role="tab" aria-selected="@(_section == "assistant")" @onclick='() => Show("assistant")'>Assistant</button>
-</div>
-
-@if (_section == "provider")
+@if (Section == "provider")
 {
-    <section class="panel" aria-label="Telephony provider">
-        <h2>Provider</h2>
-        <p class="muted">
-            One carrier at a time. Save that provider’s credentials, then load phone numbers from its API.
-            Secrets are encrypted with the Worker <code>OPERATOR_SECRET_KEY</code> and are never shown again.
-            Leave a secret blank to keep it. A field set as a Worker variable or secret wins over D1 and is read-only here.
-        </p>
-        @if (State.Operator is { SecretKeyConfigured: false })
-        {
-            <p class="field-error">OPERATOR_SECRET_KEY is not set on the Worker, so secrets cannot be saved here yet.</p>
-        }
-        @if (State.Operator?.UnreadableSecrets is { Count: > 0 } unreadable)
-        {
-            <p class="field-error">Stored secrets could not be decrypted (the key changed?): @string.Join(", ", unreadable). Enter them again.</p>
-        }
-        @if (!string.IsNullOrEmpty(_operatorError))
-        {
-            <p class="field-error">@_operatorError</p>
-        }
-        <form class="stack" @onsubmit="SaveProviderAsync" @onsubmit:preventDefault>
-            <label>
-                Telephony provider
+    <div class="os-pagehead">
+        <div>
+            <h2>Provider</h2>
+            <p class="os-sub">Configure telephony credentials and webhook integration.</p>
+        </div>
+    </div>
+
+    @if (State.Operator is { SecretKeyConfigured: false })
+    {
+        <p class="field-error">OPERATOR_SECRET_KEY is not set on the Worker, so secrets cannot be saved here yet.</p>
+    }
+    @if (State.Operator?.UnreadableSecrets is { Count: > 0 } unreadable)
+    {
+        <p class="field-error">Stored secrets could not be decrypted (the key changed?): @string.Join(", ", unreadable). Enter them again.</p>
+    }
+
+    <section class="os-section">
+        <div class="os-sectionhead"><h3>Telephony provider</h3></div>
+        <div class="os-sectionbody">
+            <label class="os-field">
+                <span>Provider</span>
                 <select @bind="_telephonyProvider" disabled="@IsFromEnv("telephonyProvider")">
                     <option value="twilio">Twilio</option>
                     <option value="signalwire">SignalWire</option>
                 </select>
             </label>
+            <p class="os-help" style="margin-top: 8px;">One active provider at a time.</p>
             @if (IsFromEnv("telephonyProvider"))
             {
-                <p class="muted">Set by the Worker <code>TELEPHONY_PROVIDER</code> variable.</p>
+                <p class="os-help">Set by the Worker <code>TELEPHONY_PROVIDER</code> variable.</p>
             }
-            @foreach (var field in VisibleProviderFields)
-            {
-                var key = field.Key;
-                var fromEnv = IsFromEnv(key);
-                <label>
-                    @field.Label
-                    @if (field.Secret)
-                    {
-                        <input type="password" value="@Draft(key)" @onchange="e => _operatorDraft[key] = e.Value?.ToString() ?? string.Empty"
-                               placeholder="@SecretPlaceholder(key)" autocomplete="new-password"
-                               disabled="@(fromEnv || State.Operator?.SecretKeyConfigured != true)" />
-                    }
-                    else if (field.Multiline)
-                    {
-                        <textarea rows="8" value="@Draft(key)" @onchange="e => _operatorDraft[key] = e.Value?.ToString() ?? string.Empty"
-                                  placeholder="@field.Placeholder" spellcheck="false" disabled="@fromEnv"></textarea>
-                    }
-                    else
-                    {
-                        <input value="@Draft(key)" @onchange="e => _operatorDraft[key] = e.Value?.ToString() ?? string.Empty"
-                               placeholder="@field.Placeholder" autocomplete="off" disabled="@fromEnv" />
-                    }
-                </label>
-                @if (field.Key == "firebaseGoogleServicesJson")
-                {
-                    <p class="muted">
-                        Paste the client <code>google-services.json</code> for package <code>com.lukevo.openline</code>.
-                        This is not the Firebase service-account JSON uploaded to Twilio for the push credential.
-                    </p>
-                }
-                @if (fromEnv)
-                {
-                    <p class="muted">Set by the Worker environment (<code>@field.EnvName</code>).</p>
-                }
-                else if (field.Secret && Source(key) == "db")
-                {
-                    <button type="button" class="btn compact" @onclick="() => ClearSecretAsync(key)">Remove stored @field.Label.ToLowerInvariant()</button>
-                }
-            }
-            <button type="submit" class="btn primary">Save @ProviderLabel credentials</button>
-            @if (_operatorSaved)
-            {
-                <p class="muted">@ProviderLabel credentials saved.</p>
-            }
-        </form>
+        </div>
     </section>
 
-    <section class="panel" aria-label="Household numbers">
-        <h2>Phone numbers</h2>
-        <p class="muted">
-            Numbers come from @ProviderLabel after credentials are saved. OpenLine uses the same webhook URLs on every listed line.
-        </p>
+    <section class="os-section">
+        <div class="os-sectionhead"><h3>Credentials</h3></div>
+        <div class="os-sectionbody">
+            <div class="os-fieldgrid">
+                @foreach (var field in VisibleCredentialFields)
+                {
+                    <OperatorFieldEditor Field="@field" Draft="@Draft(field.Key)" Stored="@SecretIsSet(field.Key)" FromEnv="@IsFromEnv(field.Key)" CanSaveSecrets="@(State.Operator?.SecretKeyConfigured == true)" DraftChanged="value => SetDraft(field.Key, value)" OnClear="() => ClearSecretAsync(field.Key)" />
+                }
+            </div>
+        </div>
+    </section>
+
+    <section class="os-section">
+        <div class="os-sectionhead"><h3>Application</h3></div>
+        <div class="os-sectionbody">
+            <div class="os-fieldgrid">
+                @foreach (var field in VisibleApplicationFields)
+                {
+                    <OperatorFieldEditor Field="@field" Draft="@Draft(field.Key)" Stored="@SecretIsSet(field.Key)" FromEnv="@IsFromEnv(field.Key)" CanSaveSecrets="@(State.Operator?.SecretKeyConfigured == true)" DraftChanged="value => SetDraft(field.Key, value)" OnClear="() => ClearSecretAsync(field.Key)" />
+                }
+            </div>
+        </div>
+    </section>
+
+    <div class="os-note">
+        <Icon Name="info" />
+        <span>Secrets are encrypted and never displayed again. Worker-defined variables and secrets override stored values and are read-only.</span>
+    </div>
+    <div class="os-actions">
+        <span class="os-status @(_operatorError is not null ? "error" : null)" role="status">@(_operatorError ?? (_operatorSaved ? $"{ProviderLabel} credentials saved." : null))</span>
+        <button type="button" class="os-primary" @onclick="SaveProviderAsync">Save credentials</button>
+    </div>
+}
+else if (Section == "numbers")
+{
+    <div class="os-pagehead">
+        <div>
+            <h2>Phone numbers</h2>
+            <p class="os-sub">Numbers associated with your telephony provider.</p>
+        </div>
+    </div>
+
+    <section class="os-section">
+        <div class="os-sectionhead">
+            <h3>@ProviderLabel numbers</h3>
+            <button type="button" class="os-secondary" @onclick="LoadNumbersAsync" disabled="@_loadingNumbers">
+                <Icon Name="refresh-cw" />
+                @(_loadingNumbers ? "Loading…" : "Load numbers")
+            </button>
+        </div>
         @if (!CredentialsReady)
         {
-            <p class="muted">Save @ProviderLabel credentials above, then load numbers.</p>
+            <div class="os-sectionbody">
+                <p class="os-help">Save @ProviderLabel credentials, then load numbers.</p>
+            </div>
         }
-        @if (!string.IsNullOrEmpty(_numbersError))
+        else if (_singleNumber is { } only)
         {
-            <p class="field-error">@_numbersError</p>
-        }
-        @if (_singleNumber is { } only)
-        {
-            <p>This @ProviderLabel account has one number. OpenLine uses <strong>@Display.Phone(only.E164)</strong>@(string.IsNullOrWhiteSpace(only.Label) ? null : $" ({only.Label})").</p>
+            <div class="os-row">
+                <div class="os-rowicon"><Icon Name="phone" /></div>
+                <div class="os-rowmain">
+                    <b>@Display.Phone(only.E164)</b>
+                    <small>@(string.IsNullOrWhiteSpace(only.Label) ? "Household line" : only.Label)</small>
+                </div>
+                <span class="os-pill">Default</span>
+            </div>
         }
         else if (_providerNumbers.Count > 1)
         {
-            <form class="stack" @onsubmit="SaveSelectedNumbersAsync" @onsubmit:preventDefault>
-                <p class="muted">Select the lines this household should use, and which one is the default From.</p>
-                @for (var i = 0; i < _providerNumbers.Count; i++)
-                {
-                    var index = i;
-                    <div class="number-row">
-                        <label class="check">
-                            <input type="checkbox" @bind="_providerNumbers[index].Selected" />
-                            @Display.Phone(_providerNumbers[index].E164)
-                        </label>
-                        <label>
-                            Label
+            @for (var i = 0; i < _providerNumbers.Count; i++)
+            {
+                var index = i;
+                <div class="os-row">
+                    <label class="os-check">
+                        <input type="checkbox" @bind="_providerNumbers[index].Selected" />
+                    </label>
+                    <div class="os-rowicon"><Icon Name="phone" /></div>
+                    <div class="os-rowmain">
+                        <b>@Display.Phone(_providerNumbers[index].E164)</b>
+                        <label class="os-field">
+                            <span class="sr-only">Label</span>
                             <input type="text" placeholder="Home" @bind="_providerNumbers[index].Label" />
                         </label>
-                        <label class="check">
-                            <input type="radio" name="default-number" checked="@_providerNumbers[index].IsDefault" @onchange="() => SetDefault(index)" />
-                            Default
-                        </label>
                     </div>
-                }
-                <button type="submit" class="btn primary">Save selected numbers</button>
-            </form>
-        }
-        else if (_numbersLoaded && _providerNumbers.Count == 0)
-        {
-            <p class="muted">This @ProviderLabel account has no phone numbers.</p>
-        }
-        else if (State.Numbers.Count > 0)
-        {
-            <ul class="rows">
-                @foreach (var line in State.Numbers)
-                {
-                    <li class="row">
-                        <div>
-                            <div class="row-title">@Display.Line(line)</div>
-                            @if (line.IsDefault)
-                            {
-                                <div class="muted">Default</div>
-                            }
-                        </div>
-                    </li>
-                }
-            </ul>
-        }
-        @if (_numbersSaved)
-        {
-            <p class="muted">Numbers saved.</p>
-        }
-        <div class="preset-row">
-            <button type="button" class="btn primary" @onclick="LoadNumbersAsync" disabled="@_loadingNumbers">
-                @(_loadingNumbers ? "Loading numbers…" : $"Load numbers from {ProviderLabel}")
-            </button>
-        </div>
-    </section>
-}
-else if (_section == "owners")
-{
-    <section class="panel" aria-label="Household owners">
-        <h2>Household owners</h2>
-        <p class="muted">
-            The first person to sign in is owner. Owners can add or remove owners here.
-            At least one owner must remain. Cloudflare Access passkey and email OTP do not send an owner claim.
-        </p>
-        @if (!string.IsNullOrEmpty(_ownersError))
-        {
-            <p class="field-error">@_ownersError</p>
-        }
-        @if (!State.HouseholdUsers.Any())
-        {
-            <p class="muted">No household members loaded.</p>
-        }
-        else
-        {
-            <ul class="rows">
-                @foreach (var person in State.HouseholdUsers)
-                {
-                    var isOwner = string.Equals(person.Role, "owner", StringComparison.OrdinalIgnoreCase);
-                    <li class="row">
-                        <div>
-                            <div class="row-title">@(string.IsNullOrWhiteSpace(person.Name) ? person.Email : person.Name)</div>
-                            <div class="muted">@person.Email · @(isOwner ? "Owner" : "Member")</div>
-                        </div>
-                        <div class="row-meta">
-                            @if (isOwner)
-                            {
-                                <button type="button" class="btn compact" @onclick='() => SetRoleAsync(person.Email, "member")' disabled="@(_ownerCount <= 1)">Remove owner</button>
-                            }
-                            else
-                            {
-                                <button type="button" class="btn compact" @onclick='() => SetRoleAsync(person.Email, "owner")'>Make owner</button>
-                            }
-                        </div>
-                    </li>
-                }
-            </ul>
-        }
-        <form class="stack" @onsubmit="AddOwnerAsync" @onsubmit:preventDefault>
-            <label>
-                Add owner by email
-                <input type="email" @bind="_newOwnerEmail" placeholder="you@example.com" autocomplete="off" />
-            </label>
-            <button type="submit" class="btn primary">Add owner</button>
-        </form>
-    </section>
-}
-else if (_section == "push")
-{
-    <section class="panel" aria-label="Web push keys">
-        <h2>Web push keys</h2>
-        <p class="muted">VAPID keys the Worker uses to send call and SMS alerts. Generate with <code>npx web-push generate-vapid-keys</code>.</p>
-        @if (!string.IsNullOrEmpty(_operatorError))
-        {
-            <p class="field-error">@_operatorError</p>
-        }
-        <form class="stack" @onsubmit="SavePushAsync" @onsubmit:preventDefault>
-            @foreach (var field in PushFields)
-            {
-                var key = field.Key;
-                var fromEnv = IsFromEnv(key);
-                <label>
-                    @field.Label
-                    @if (field.Secret)
+                    @if (_providerNumbers[index].IsDefault)
                     {
-                        <input type="password" value="@Draft(key)" @onchange="e => _operatorDraft[key] = e.Value?.ToString() ?? string.Empty"
-                               placeholder="@SecretPlaceholder(key)" autocomplete="new-password"
-                               disabled="@(fromEnv || State.Operator?.SecretKeyConfigured != true)" />
+                        <span class="os-pill">Default</span>
                     }
                     else
                     {
-                        <input value="@Draft(key)" @onchange="e => _operatorDraft[key] = e.Value?.ToString() ?? string.Empty"
-                               placeholder="@field.Placeholder" autocomplete="off" disabled="@fromEnv" />
+                        <button type="button" class="os-mini" @onclick="() => SetDefault(index)">Make default</button>
                     }
-                </label>
-                @if (fromEnv)
-                {
-                    <p class="muted">Set by the Worker environment (<code>@field.EnvName</code>).</p>
-                }
-                else if (field.Secret && Source(key) == "db")
-                {
-                    <button type="button" class="btn compact" @onclick="() => ClearSecretAsync(key)">Remove stored @field.Label.ToLowerInvariant()</button>
-                }
+                </div>
             }
-            <button type="submit" class="btn primary">Save push keys</button>
-            @if (_operatorSaved)
-            {
-                <p class="muted">Push keys saved.</p>
-            }
-        </form>
-    </section>
-}
-else if (_section == "assistant")
-{
-    <section class="panel" aria-label="Assistant key">
-        <h2>Assistant</h2>
-        <p class="muted">Gemini key for the call assistant (Twilio only). Personal greeting and instructions live on the Profile tab.</p>
-        @if (!string.IsNullOrEmpty(_operatorError))
-        {
-            <p class="field-error">@_operatorError</p>
+            <div class="os-sectionbody">
+                <button type="button" class="os-primary" @onclick="SaveSelectedNumbersAsync">Save selected numbers</button>
+            </div>
         }
-        <form class="stack" @onsubmit="SaveAssistantAsync" @onsubmit:preventDefault>
-            @foreach (var field in AssistantFields)
+        else if (_numbersLoaded && _providerNumbers.Count == 0)
+        {
+            <div class="os-sectionbody"><p class="os-help">This @ProviderLabel account has no phone numbers.</p></div>
+        }
+        else if (State.Numbers.Count > 0)
+        {
+            @foreach (var line in State.Numbers)
             {
-                var key = field.Key;
-                var fromEnv = IsFromEnv(key);
-                <label>
-                    @field.Label
-                    <input type="password" value="@Draft(key)" @onchange="e => _operatorDraft[key] = e.Value?.ToString() ?? string.Empty"
-                           placeholder="@SecretPlaceholder(key)" autocomplete="new-password"
-                           disabled="@(fromEnv || State.Operator?.SecretKeyConfigured != true)" />
-                </label>
-                @if (fromEnv)
-                {
-                    <p class="muted">Set by the Worker environment (<code>@field.EnvName</code>).</p>
-                }
-                else if (Source(key) == "db")
-                {
-                    <button type="button" class="btn compact" @onclick="() => ClearSecretAsync(key)">Remove stored Gemini API key</button>
-                }
+                <div class="os-row">
+                    <div class="os-rowicon"><Icon Name="phone" /></div>
+                    <div class="os-rowmain">
+                        <b>@Display.Phone(line.E164)</b>
+                        <small>@(string.IsNullOrWhiteSpace(line.Label) ? "Household line" : line.Label)</small>
+                    </div>
+                    @if (line.IsDefault)
+                    {
+                        <span class="os-pill">Default</span>
+                    }
+                    else
+                    {
+                        <button type="button" class="os-mini" @onclick="() => MakeDefaultAsync(line.E164)">Make default</button>
+                    }
+                </div>
             }
-            <button type="submit" class="btn primary">Save assistant key</button>
-            @if (_operatorSaved)
+        }
+        else
+        {
+            <div class="os-sectionbody"><p class="os-help">No numbers loaded yet.</p></div>
+        }
+    </section>
+
+    <div class="os-note">
+        <Icon Name="info" />
+        <span>Save provider credentials before loading numbers. All listed lines use the same webhook URLs.</span>
+    </div>
+    <div class="os-actions">
+        <span class="os-status @(_numbersError is not null ? "error" : null)" role="status">@(_numbersError ?? (_numbersSaved ? "Numbers saved." : null))</span>
+    </div>
+}
+else if (Section == "owners")
+{
+    <div class="os-pagehead">
+        <div>
+            <h2>Owners</h2>
+            <p class="os-sub">Manage who can access administration settings.</p>
+        </div>
+    </div>
+
+    <section class="os-section">
+        <div class="os-sectionhead"><h3>Owners</h3></div>
+        @if (!State.HouseholdUsers.Any())
+        {
+            <div class="os-sectionbody"><p class="os-help">No household members loaded.</p></div>
+        }
+        else
+        {
+            @foreach (var person in State.HouseholdUsers)
             {
-                <p class="muted">Assistant key saved.</p>
+                var isOwner = string.Equals(person.Role, "owner", StringComparison.OrdinalIgnoreCase);
+                var isYou = string.Equals(person.Email, State.Me?.Email, StringComparison.OrdinalIgnoreCase);
+                <div class="os-row">
+                    <div class="os-avatar">@Display.Initials(person.Name, person.Email)</div>
+                    <div class="os-rowmain">
+                        <b>@(string.IsNullOrWhiteSpace(person.Name) ? person.Email : person.Name)</b>
+                        <small>@person.Email · @(isOwner ? "Owner" : "Member")@(isYou ? " · You" : "")</small>
+                    </div>
+                    @if (isYou && isOwner)
+                    {
+                        <span class="os-pill">You</span>
+                    }
+                    else if (isOwner)
+                    {
+                        <button type="button" class="os-danger" @onclick='() => SetRoleAsync(person.Email, "member")' disabled="@(_ownerCount <= 1)">Remove</button>
+                    }
+                    else
+                    {
+                        <button type="button" class="os-mini" @onclick='() => SetRoleAsync(person.Email, "owner")'>Make owner</button>
+                    }
+                </div>
             }
+        }
+    </section>
+
+    <section class="os-section">
+        <div class="os-sectionhead"><h3>Add owner</h3></div>
+        <form class="os-sectionbody" @onsubmit="AddOwnerAsync" @onsubmit:preventDefault>
+            <label class="os-field">
+                <span>Email address</span>
+                <input type="email" @bind="_newOwnerEmail" placeholder="name@example.com" autocomplete="off" />
+            </label>
+            <div class="os-actions">
+                <button type="submit" class="os-primary">Add owner</button>
+            </div>
         </form>
     </section>
+    <p class="os-help">Owners can manage operational configuration and credentials. At least one owner must remain.</p>
+    <div class="os-actions">
+        <span class="os-status @(_ownersError is not null ? "error" : null)" role="status">@_ownersError</span>
+    </div>
+}
+else if (Section == "push")
+{
+    <div class="os-pagehead">
+        <div>
+            <h2>Push notifications</h2>
+            <p class="os-sub">Configure notification delivery to OpenLine devices.</p>
+        </div>
+    </div>
+
+    <section class="os-section">
+        <div class="os-sectionhead"><h3>Web push keys</h3></div>
+        <div class="os-sectionbody">
+            <p class="os-help" style="margin-bottom: 14px;">VAPID keys the Worker uses to send call and SMS alerts. Generate with <code>npx web-push generate-vapid-keys</code>.</p>
+            <div class="os-fieldgrid">
+                @foreach (var field in VapidFields)
+                {
+                    <OperatorFieldEditor Field="@field" Draft="@Draft(field.Key)" Stored="@SecretIsSet(field.Key)" FromEnv="@IsFromEnv(field.Key)" CanSaveSecrets="@(State.Operator?.SecretKeyConfigured == true)" DraftChanged="value => SetDraft(field.Key, value)" OnClear="() => ClearSecretAsync(field.Key)" />
+                }
+            </div>
+        </div>
+    </section>
+
+    <section class="os-section">
+        <div class="os-sectionhead"><h3>Twilio push credential</h3></div>
+        <div class="os-sectionbody">
+            <div class="os-fieldgrid">
+                <OperatorFieldEditor Field="@TwilioPushSidField" Draft="@Draft(TwilioPushSidField.Key)" Stored="@SecretIsSet(TwilioPushSidField.Key)" FromEnv="@IsFromEnv(TwilioPushSidField.Key)" CanSaveSecrets="@(State.Operator?.SecretKeyConfigured == true)" DraftChanged="value => SetDraft(TwilioPushSidField.Key, value)" OnClear="() => ClearSecretAsync(TwilioPushSidField.Key)" />
+            </div>
+        </div>
+    </section>
+
+    <section class="os-section">
+        <div class="os-sectionhead"><h3>Android configuration</h3></div>
+        <div class="os-sectionbody">
+            <OperatorFieldEditor Field="@AndroidJsonField" Draft="@Draft(AndroidJsonField.Key)" Stored="@SecretIsSet(AndroidJsonField.Key)" FromEnv="@IsFromEnv(AndroidJsonField.Key)" CanSaveSecrets="@(State.Operator?.SecretKeyConfigured == true)" DraftChanged="value => SetDraft(AndroidJsonField.Key, value)" OnClear="() => ClearSecretAsync(AndroidJsonField.Key)" />
+            <div class="os-note">
+                <Icon Name="info" />
+                <span>Use the Android client google-services.json for com.lukevo.openline, not the Firebase service-account JSON uploaded to Twilio.</span>
+            </div>
+        </div>
+    </section>
+
+    <div class="os-actions">
+        <span class="os-status @(_operatorError is not null ? "error" : null)" role="status">@(_operatorError ?? (_operatorSaved ? "Push settings saved." : null))</span>
+        <button type="button" class="os-primary" @onclick="SavePushAsync">Save push settings</button>
+    </div>
+}
+else if (Section == "assistant")
+{
+    <div class="os-pagehead">
+        <div>
+            <h2>Assistant</h2>
+            <p class="os-sub">Configure the shared voice assistant.</p>
+        </div>
+    </div>
+
+    <section class="os-section">
+        <div class="os-sectionhead"><h3>Gemini</h3></div>
+        <div class="os-sectionbody">
+            <div class="os-fieldgrid">
+                @foreach (var field in AssistantFields)
+                {
+                    <OperatorFieldEditor Field="@field" Draft="@Draft(field.Key)" Stored="@SecretIsSet(field.Key)" FromEnv="@IsFromEnv(field.Key)" CanSaveSecrets="@(State.Operator?.SecretKeyConfigured == true)" DraftChanged="value => SetDraft(field.Key, value)" OnClear="() => ClearSecretAsync(field.Key)" />
+                }
+            </div>
+            <p class="os-help" style="margin-top: 10px;">Gemini key for the call assistant (Twilio only). Personal greeting and instructions live on Profile.</p>
+        </div>
+    </section>
+
+    <div class="os-actions">
+        <span class="os-status @(_operatorError is not null ? "error" : null)" role="status">@(_operatorError ?? (_operatorSaved ? "Assistant key saved." : null))</span>
+        <button type="button" class="os-primary" @onclick="SaveAssistantAsync">Save assistant settings</button>
+    </div>
 }
 
 @code {
-    private string _section = "provider";
+    [Parameter] public string Section { get; set; } = "provider";
+
     private bool _operatorHydrated;
     private bool _operatorSaved;
     private string? _operatorError;
@@ -310,31 +326,43 @@ else if (_section == "assistant")
     private string _newOwnerEmail = "";
     private string? _ownersError;
 
-    private sealed record OperatorField(string Key, string EnvName, string Group, string Label, bool Secret = false, string? Placeholder = null, bool Multiline = false);
+    public sealed record OperatorField(string Key, string EnvName, string Group, string Label, bool Secret = false, string? Placeholder = null, bool Multiline = false);
 
-    private static readonly OperatorField[] TwilioFields =
+    private static readonly OperatorField[] TwilioCredentialFields =
     [
         new("twilioAccountSid", "TWILIO_ACCOUNT_SID", "Twilio", "Account SID", Placeholder: "ACxxxxxxxx"),
         new("twilioAuthToken", "TWILIO_AUTH_TOKEN", "Twilio", "Auth token", Secret: true),
         new("twilioApiKey", "TWILIO_API_KEY", "Twilio", "API key SID", Placeholder: "SKxxxxxxxx"),
         new("twilioApiSecret", "TWILIO_API_SECRET", "Twilio", "API secret", Secret: true),
-        new("twilioTwimlAppSid", "TWILIO_TWIML_APP_SID", "Twilio", "TwiML App SID", Placeholder: "APxxxxxxxx"),
-        new("twilioPublicOrigin", "TWILIO_PUBLIC_ORIGIN", "Twilio", "Public origin", Placeholder: "https://openline.example.workers.dev"),
-        new("twilioPushCredentialSid", "TWILIO_PUSH_CREDENTIAL_SID", "Twilio", "Push credential SID", Placeholder: "CRxxxxxxxx"),
-        new("firebaseGoogleServicesJson", "FIREBASE_GOOGLE_SERVICES_JSON", "Twilio", "Android google-services.json", Multiline: true),
     ];
 
-    private static readonly OperatorField[] SignalWireFields =
+    private static readonly OperatorField[] TwilioApplicationFields =
+    [
+        new("twilioTwimlAppSid", "TWILIO_TWIML_APP_SID", "Twilio", "TwiML App SID", Placeholder: "APxxxxxxxx"),
+        new("twilioPublicOrigin", "TWILIO_PUBLIC_ORIGIN", "Twilio", "Public origin", Placeholder: "https://openline.example.workers.dev"),
+    ];
+
+    private static readonly OperatorField[] SignalWireCredentialFields =
     [
         new("signalwireSpace", "SIGNALWIRE_SPACE", "SignalWire", "Space", Placeholder: "example"),
         new("signalwireProjectId", "SIGNALWIRE_PROJECT_ID", "SignalWire", "Project ID"),
         new("signalwireApiToken", "SIGNALWIRE_API_TOKEN", "SignalWire", "API token", Secret: true),
         new("signalwireSigningKey", "SIGNALWIRE_SIGNING_KEY", "SignalWire", "Signing key", Secret: true),
+    ];
+
+    private static readonly OperatorField[] SignalWireApplicationFields =
+    [
         new("signalwireApplicationSid", "SIGNALWIRE_APPLICATION_SID", "SignalWire", "Application SID"),
         new("signalwirePublicOrigin", "SIGNALWIRE_PUBLIC_ORIGIN", "SignalWire", "Public origin", Placeholder: "https://openline.example.workers.dev"),
     ];
 
-    private static readonly OperatorField[] PushFields =
+    private static readonly OperatorField TwilioPushSidField =
+        new("twilioPushCredentialSid", "TWILIO_PUSH_CREDENTIAL_SID", "Twilio", "Push credential SID", Placeholder: "CRxxxxxxxx");
+
+    private static readonly OperatorField AndroidJsonField =
+        new("firebaseGoogleServicesJson", "FIREBASE_GOOGLE_SERVICES_JSON", "Twilio", "google-services.json", Multiline: true);
+
+    private static readonly OperatorField[] VapidFields =
     [
         new("vapidPublicKey", "VAPID_PUBLIC_KEY", "Web push", "VAPID public key"),
         new("vapidPrivateKey", "VAPID_PRIVATE_KEY", "Web push", "VAPID private key", Secret: true),
@@ -343,14 +371,33 @@ else if (_section == "assistant")
 
     private static readonly OperatorField[] AssistantFields =
     [
-        new("geminiApiKey", "GEMINI_API_KEY", "Assistant", "Gemini API key", Secret: true),
+        new("geminiApiKey", "GEMINI_API_KEY", "Assistant", "API key", Secret: true),
     ];
 
     private static readonly OperatorField[] AllDraftFields =
-        [..TwilioFields, ..SignalWireFields, ..PushFields, ..AssistantFields];
+    [
+        ..TwilioCredentialFields,
+        ..TwilioApplicationFields,
+        TwilioPushSidField,
+        AndroidJsonField,
+        ..SignalWireCredentialFields,
+        ..SignalWireApplicationFields,
+        ..VapidFields,
+        ..AssistantFields
+    ];
+
+    private IEnumerable<OperatorField> VisibleCredentialFields =>
+        string.Equals(_telephonyProvider, "signalwire", StringComparison.OrdinalIgnoreCase)
+            ? SignalWireCredentialFields
+            : TwilioCredentialFields;
+
+    private IEnumerable<OperatorField> VisibleApplicationFields =>
+        string.Equals(_telephonyProvider, "signalwire", StringComparison.OrdinalIgnoreCase)
+            ? SignalWireApplicationFields
+            : TwilioApplicationFields;
 
     private IEnumerable<OperatorField> VisibleProviderFields =>
-        string.Equals(_telephonyProvider, "signalwire", StringComparison.OrdinalIgnoreCase) ? SignalWireFields : TwilioFields;
+        VisibleCredentialFields.Concat(VisibleApplicationFields);
 
     private string ProviderLabel =>
         string.Equals(_telephonyProvider, "signalwire", StringComparison.OrdinalIgnoreCase) ? "SignalWire" : "Twilio";
@@ -383,7 +430,22 @@ else if (_section == "assistant")
         public bool IsDefault { get; set; }
     }
 
-    protected override void OnParametersSet() => HydrateOperator();
+    private string? _shownSection;
+
+    protected override void OnParametersSet()
+    {
+        HydrateOperator();
+        if (!string.Equals(_shownSection, Section, StringComparison.OrdinalIgnoreCase))
+        {
+            _shownSection = Section;
+            _operatorSaved = false;
+            _operatorError = null;
+            _numbersError = null;
+            _ownersError = null;
+        }
+    }
+
+    private void SetDraft(string key, string value) => _operatorDraft[key] = value;
 
     private string Source(string key) => State.Operator?.Source(key) ?? "unset";
 
@@ -396,20 +458,6 @@ else if (_section == "assistant")
 
     private bool SecretIsSet(string key) =>
         Source(key) is "env" or "db" || State.Operator?.Flag(key + "Set") == true;
-
-    private string SecretPlaceholder(string key) => Source(key) switch
-    {
-        "env" => "Set by Worker secret",
-        "db" => "Stored — leave blank to keep",
-        _ => State.Operator?.SecretKeyConfigured == true ? "Not set" : "Needs OPERATOR_SECRET_KEY",
-    };
-
-    private void Show(string section)
-    {
-        _section = section;
-        _operatorSaved = false;
-        _operatorError = null;
-    }
 
     private void HydrateOperator()
     {
@@ -431,6 +479,18 @@ else if (_section == "assistant")
         for (var i = 0; i < _providerNumbers.Count; i++)
             _providerNumbers[i].IsDefault = i == index;
         _providerNumbers[index].Selected = true;
+    }
+
+    private async Task MakeDefaultAsync(string e164)
+    {
+        _numbersError = null;
+        _numbersSaved = false;
+        var next = State.Numbers.Select(n => n with { IsDefault = string.Equals(n.E164, e164, StringComparison.Ordinal) }).ToList();
+        var saved = await State.SaveNumbersAsync(next);
+        if (saved is null)
+            _numbersError = State.ActionError ?? "Could not save household numbers.";
+        else
+            _numbersSaved = true;
     }
 
     private async Task SetRoleAsync(string email, string role)
@@ -462,7 +522,8 @@ else if (_section == "assistant")
     private Task SaveProviderAsync() =>
         SubmitOperatorAsync(BuildPatch(VisibleProviderFields, includeProvider: true), loadNumbers: true);
 
-    private Task SavePushAsync() => SubmitOperatorAsync(BuildPatch(PushFields));
+    private Task SavePushAsync() =>
+        SubmitOperatorAsync(BuildPatch(VapidFields.Append(TwilioPushSidField).Append(AndroidJsonField)));
 
     private Task SaveAssistantAsync() => SubmitOperatorAsync(BuildPatch(AssistantFields));
 

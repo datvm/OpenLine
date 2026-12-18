@@ -1,155 +1,207 @@
 ﻿@page "/"
 @page "/calls"
+@page "/messages"
+@page "/messages/{ConversationId}"
+@page "/voicemail"
+@page "/new"
+@page "/with/{Peer}"
 @inject AppState State
+@inject NavigationManager Nav
 @implements IDisposable
 
-<PageTitle>Calls — OpenLine</PageTitle>
-<h1>Calls</h1>
+<PageTitle>@Title — OpenLine</PageTitle>
 
-<section class="panel" aria-label="Dialer">
-    <h2>Dial</h2>
-    <form class="dialer" @onsubmit="CallAsync" @onsubmit:preventDefault>
-        <div class="dial-row">
-            <input class="dial-display"
-                   type="tel"
-                   inputmode="tel"
-                   autocomplete="tel"
-                   placeholder="+1…"
-                   aria-label="Number"
-                   @bind="_number"
-                   @bind:event="oninput" />
-            <button type="button" class="btn" @onclick="Backspace" aria-label="Backspace">Del</button>
+<div class="ol-body @(_detail ? "ol-mobile-detail" : null)">
+    <aside class="ol-sidebar">
+        <div class="ol-sidehead">
+            <strong>Conversations</strong>
+            <a class="ol-icon ol-new" href="/new" aria-label="New conversation">
+                <Icon Name="square-pen" />
+            </a>
         </div>
-        <div class="keypad" role="group" aria-label="Keypad">
-            @foreach (var key in Keys)
+        <div class="ol-list">
+            <a class="ol-entry ol-voicemail"
+               href="/voicemail"
+               aria-current="@(_pane == "voicemail" ? "true" : null)">
+                <span class="ol-avatar"><Icon Name="voicemail" /></span>
+                <span class="ol-entry-main">
+                    <span class="ol-entry-top">
+                        <span class="ol-entry-title">Voicemail</span>
+                        @if (State.UnheardVoicemailCountForSelectedLine > 0)
+                        {
+                            <span class="ol-unread">@State.UnheardVoicemailCountForSelectedLine</span>
+                        }
+                    </span>
+                    <span class="ol-snippet">@VoicemailSnippet</span>
+                </span>
+            </a>
+            <div class="ol-rule"></div>
+            @if (!State.InboxThreads.Any())
             {
-                <button type="button" class="key" @onclick="() => Press(key)">@key</button>
+                <p class="ol-empty" style="padding: 12px 8px;">No conversations yet.</p>
             }
-        </div>
-        <LinePicker />
-        @if (!string.IsNullOrEmpty(_dialError))
-        {
-            <p class="field-error">@_dialError</p>
-        }
-        <button type="submit" class="btn primary wide" disabled="@(!CanDial)">Call</button>
-    </form>
-</section>
-
-<section class="panel" aria-label="Call history">
-    <h2>History</h2>
-    @if (!State.Calls.Any())
-    {
-        <p class="empty">No calls yet.</p>
-    }
-    else
-    {
-        <ul class="rows">
-            @foreach (var call in State.Calls)
+            else
             {
-                <li class="row">
-                    <div>
-                        <div class="row-title">@Display.CallPeer(call)</div>
-                        <div class="muted">
-                            @Display.DirectionLabel(call.Direction)
-                            · @Display.StatusLabel(call.Status)
-                            @if (string.Equals(call.Status, "bot", StringComparison.OrdinalIgnoreCase))
-                            {
-                                <text> · @(call.AnsweredByEmail ?? "household")</text>
-                            }
-                            else if (!string.IsNullOrEmpty(call.AnsweredByEmail))
-                            {
-                                <text> · Answered by @call.AnsweredByEmail</text>
-                            }
-                            @if (call.AgentTurnCount > 0 || string.Equals(call.Status, "bot", StringComparison.OrdinalIgnoreCase))
-                            {
-                                <button type="button" class="btn compact" @onclick="() => ToggleTranscriptAsync(call)">Messages</button>
-                            }
-                        </div>
-                    </div>
-                    <div class="row-meta">
-                        <div>@Display.When(call.StartedAt ?? call.UpdatedAt)</div>
-                        @if (call.DurationSec is > 0)
-                        {
-                            <div class="muted">@Display.Duration(call.DurationSec)</div>
-                        }
-                    </div>
-                </li>
-                @if (_openTranscriptSid == call.TwilioCallSid && _transcript is not null)
+                @foreach (var thread in State.InboxThreads)
                 {
-                    <li class="row">
-                        @if (_transcript.Count == 0)
-                        {
-                            <p class="muted">No assistant messages yet.</p>
-                        }
-                        else
-                        {
-                            <ul class="transcript">
-                                @foreach (var turn in _transcript)
+                    var href = !string.IsNullOrEmpty(thread.ConversationId)
+                        ? $"/messages/{thread.ConversationId}"
+                        : $"/with/{Uri.EscapeDataString(thread.PeerE164)}";
+                    var current = IsCurrent(thread);
+                    <a class="ol-entry" href="@href" aria-current="@(current ? "true" : null)">
+                        <span class="ol-avatar"><Icon Name="user-round" /></span>
+                        <span class="ol-entry-main">
+                            <span class="ol-entry-top">
+                                <span class="ol-entry-title">@Display.Phone(thread.PeerE164)</span>
+                                <span class="ol-time">@Display.When(thread.LastAt)</span>
+                            </span>
+                            <span class="ol-entry-bottom">
+                                <span class="ol-snippet">
+                                    @if (thread.Kind == InboxPreviewKind.Missed)
+                                    {
+                                        <Icon Name="phone-missed" Size="12" />
+                                    }
+                                    else if (thread.Kind == InboxPreviewKind.Call)
+                                    {
+                                        <Icon Name="phone" Size="12" />
+                                    }
+                                    else
+                                    {
+                                        <Icon Name="message-circle" Size="12" />
+                                    }
+                                    @thread.Preview
+                                </span>
+                                @if (thread.Unread)
                                 {
-                                    <li>
-                                        <span class="muted">@(string.Equals(turn.Role, "agent", StringComparison.OrdinalIgnoreCase) ? "Assistant" : "Caller"):</span>
-                                        @turn.Text
-                                    </li>
+                                    <span class="ol-unread">1</span>
                                 }
-                            </ul>
-                        }
-                    </li>
+                            </span>
+                        </span>
+                    </a>
                 }
             }
-        </ul>
-    }
-</section>
+        </div>
+    </aside>
+
+    <main class="ol-main">
+        @if (_pane == "voicemail")
+        {
+            <VoicemailPane />
+        }
+        else if (_pane == "new")
+        {
+            <NewConversationPane />
+        }
+        else if (_pane is "conversation" or "peer")
+        {
+            <ConversationPane ConversationId="@ConversationId" Peer="@PeerE164" />
+        }
+        else
+        {
+            <p class="ol-empty-main">Select a conversation</p>
+        }
+    </main>
+</div>
 
 @code {
-    private static readonly string[] Keys = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "*", "0", "#"];
+    [Parameter] public string? ConversationId { get; set; }
+    [Parameter] public string? Peer { get; set; }
 
-    private string _number = "";
-    private string? _dialError;
-    private string? _openTranscriptSid;
-    private IReadOnlyList<OpenLine.WebClient.Models.AgentTurnDto>? _transcript;
+    private string _pane = "none";
+    private bool _detail;
 
-    private bool CanDial => !string.IsNullOrWhiteSpace(_number) && !State.Voice.IsConnected && !State.Voice.IsCalling;
+    private string Title => _pane switch
+    {
+        "voicemail" => "Voicemail",
+        "new" => "New conversation",
+        "conversation" or "peer" => Display.Phone(PeerE164),
+        _ => "Inbox"
+    };
+
+    private string? PeerE164
+    {
+        get
+        {
+            if (!string.IsNullOrWhiteSpace(Peer))
+                return Peer;
+            return State.Conversation(ConversationId ?? "")?.PeerE164;
+        }
+    }
+
+    private string VoicemailSnippet
+    {
+        get
+        {
+            var count = State.VoicemailsForSelectedLine.Count;
+            if (count == 0)
+                return "No messages";
+            return count == 1 ? "1 message" : $"{count} messages";
+        }
+    }
 
     protected override void OnInitialized() => State.Changed += OnChanged;
 
-    private void OnChanged() => InvokeAsync(StateHasChanged);
+    protected override void OnParametersSet() => ResolvePane();
 
-    private void Press(string key) => _number += key;
-
-    private void Backspace()
+    private void OnChanged()
     {
-        if (_number.Length > 0)
-            _number = _number[..^1];
+        ResolvePane();
+        InvokeAsync(StateHasChanged);
     }
 
-    private async Task ToggleTranscriptAsync(OpenLine.WebClient.Models.CallDto call)
+    private void ResolvePane()
     {
-        if (string.IsNullOrEmpty(call.TwilioCallSid))
-            return;
-        if (_openTranscriptSid == call.TwilioCallSid)
+        var path = Nav.ToBaseRelativePath(Nav.Uri).Split('?', '#')[0].Trim('/');
+        if (path.Equals("voicemail", StringComparison.OrdinalIgnoreCase))
         {
-            _openTranscriptSid = null;
-            _transcript = null;
+            _pane = "voicemail";
+            _detail = true;
             return;
         }
 
-        _openTranscriptSid = call.TwilioCallSid;
-        _transcript = await State.LoadTranscriptAsync(call.TwilioCallSid);
-    }
-
-    private async Task CallAsync()
-    {
-        _dialError = null;
-        if (!Display.TryNormalizeE164(_number, out var e164))
+        if (path.Equals("new", StringComparison.OrdinalIgnoreCase))
         {
-            _dialError = "Enter a number in E.164, for example +15551234567.";
+            _pane = "new";
+            _detail = true;
             return;
         }
 
-        _number = e164;
-        await State.ConnectAsync(e164);
-        if (!string.IsNullOrEmpty(State.ActionError))
-            _dialError = State.ActionError;
+        if (!string.IsNullOrEmpty(ConversationId))
+        {
+            _pane = "conversation";
+            _detail = true;
+            return;
+        }
+
+        if (!string.IsNullOrEmpty(Peer))
+        {
+            var existing = State.ConversationByPeer(Peer);
+            if (existing is not null)
+            {
+                Nav.NavigateTo($"/messages/{existing.Id}", replace: true);
+                return;
+            }
+
+            _pane = "peer";
+            _detail = true;
+            return;
+        }
+
+        _pane = "none";
+        _detail = false;
+    }
+
+    private bool IsCurrent(InboxThread thread)
+    {
+        if (_pane == "conversation" && !string.IsNullOrEmpty(ConversationId)
+            && string.Equals(thread.ConversationId, ConversationId, StringComparison.Ordinal))
+        {
+            return true;
+        }
+
+        if (_pane is "conversation" or "peer")
+            return Display.SamePhone(thread.PeerE164, PeerE164);
+        return false;
     }
 
     public void Dispose() => State.Changed -= OnChanged;

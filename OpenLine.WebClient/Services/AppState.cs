@@ -166,6 +166,97 @@ public sealed class AppState : IAsyncDisposable
     public ConversationDto? Conversation(string id) =>
         _conversations.TryGetValue(id, out var c) ? c : null;
 
+    public ConversationDto? ConversationByPeer(string? e164) =>
+        string.IsNullOrWhiteSpace(e164)
+            ? null
+            : _conversations.Values.FirstOrDefault(c => Display.SamePhone(c.PeerE164, e164));
+
+    public IReadOnlyList<InboxThread> InboxThreads
+    {
+        get
+        {
+            var byPeer = new Dictionary<string, InboxThread>(StringComparer.Ordinal);
+            foreach (var conversation in _conversations.Values)
+            {
+                if (string.IsNullOrWhiteSpace(conversation.PeerE164))
+                    continue;
+                UpsertInbox(byPeer, new InboxThread(
+                    conversation.PeerE164,
+                    conversation.Id,
+                    conversation.LastMessageAt,
+                    conversation.LastBody ?? "",
+                    InboxPreviewKind.Sms,
+                    conversation.Unread));
+            }
+
+            foreach (var call in _calls.Values)
+            {
+                if (!CallUsesSelectedLine(call))
+                    continue;
+                var peer = Display.CallPeerE164(call);
+                if (string.IsNullOrWhiteSpace(peer))
+                    continue;
+                UpsertInbox(byPeer, new InboxThread(
+                    peer,
+                    ConversationByPeer(peer)?.Id,
+                    call.StartedAt ?? call.UpdatedAt,
+                    Display.CallSummary(call),
+                    Display.IsMissed(call) ? InboxPreviewKind.Missed : InboxPreviewKind.Call,
+                    Unread: false));
+            }
+
+            return byPeer.Values
+                .OrderByDescending(t => t.LastAt ?? DateTimeOffset.MinValue)
+                .ToList();
+        }
+    }
+
+    public IReadOnlyList<CallDto> CallsForPeer(string? e164) =>
+        string.IsNullOrWhiteSpace(e164)
+            ? []
+            : Calls.Where(c => Display.SamePhone(Display.CallPeerE164(c), e164) && CallUsesSelectedLine(c)).ToList();
+
+    public IReadOnlyList<VoicemailDto> VoicemailsForSelectedLine =>
+        Voicemails.Where(VoicemailUsesSelectedLine).ToList();
+
+    public int UnheardVoicemailCountForSelectedLine =>
+        VoicemailsForSelectedLine.Count(v => v.ListenedAt is null);
+
+    public int LineNewCount(string? e164)
+    {
+        if (string.IsNullOrWhiteSpace(e164))
+            return 0;
+
+        var voicemail = _voicemails.Values.Count(v => v.ListenedAt is null && VoicemailUsesLine(v, e164));
+        var unread = _conversations.Values.Count(c => c.Unread && ConversationTouchesLine(c, e164));
+        return voicemail + unread;
+    }
+
+    public bool IsHouseholdNumber(string? e164) =>
+        Numbers.Any(n => Display.SamePhone(n.E164, e164));
+
+    public async Task SignOutAsync()
+    {
+        try
+        {
+            await _api.LogoutAsync();
+        }
+        catch
+        {
+            // Access logout still runs in the browser.
+        }
+
+        await _store.ClearAsync();
+        try
+        {
+            await _js.InvokeVoidAsync("openLineApp.signOut");
+        }
+        catch
+        {
+            // ignore
+        }
+    }
+
     public async Task InitializeAsync()
     {
         if (_started)
@@ -198,7 +289,7 @@ public sealed class AppState : IAsyncDisposable
             if (!Voice.IsInitialized)
             {
                 ActionError = _api.LastError
-                    ?? "Voice is not ready. Open Settings, Admin Config, Provider and save the active carrier’s credentials.";
+                    ?? "Voice is not ready. Open Settings, Provider and save the active carrier’s credentials.";
                 Notify();
                 return;
             }
@@ -514,7 +605,7 @@ public sealed class AppState : IAsyncDisposable
         Voice.ClearError();
         if (Numbers.Count == 0)
         {
-            ActionError = "No From number is configured. Open Settings, Admin Config, Provider, save credentials, and load numbers from your carrier.";
+            ActionError = "No From number is configured. Open Settings, Phone numbers, save credentials, and load numbers from your carrier.";
             Notify();
             return;
         }
@@ -1324,8 +1415,63 @@ public sealed class AppState : IAsyncDisposable
 
     private async Task RefreshNumbersAsync(CancellationToken ct = default)
     {
+        if (string.IsNullOrEmpty(SelectedFrom))
+            SelectedFrom = await _store.GetFromAsync();
         var payload = await _api.GetNumbersAsync(ct);
         ApplyNumbers(payload);
+    }
+
+    private static void UpsertInbox(Dictionary<string, InboxThread> byPeer, InboxThread thread)
+    {
+        var key = Display.PhoneKey(thread.PeerE164);
+        if (key.Length == 0)
+            return;
+
+        if (!byPeer.TryGetValue(key, out var existing))
+        {
+            byPeer[key] = thread;
+            return;
+        }
+
+        var newer = (thread.LastAt ?? DateTimeOffset.MinValue) >= (existing.LastAt ?? DateTimeOffset.MinValue)
+            ? thread
+            : existing;
+        var older = ReferenceEquals(newer, thread) ? existing : thread;
+        byPeer[key] = newer with
+        {
+            ConversationId = newer.ConversationId ?? older.ConversationId,
+            Unread = existing.Unread || thread.Unread
+        };
+    }
+
+    private bool CallUsesSelectedLine(CallDto call) => CallUsesLine(call, SelectedFrom);
+
+    private bool CallUsesLine(CallDto call, string? line)
+    {
+        if (string.IsNullOrWhiteSpace(line))
+            return true;
+        var household = Display.CallLineE164(call);
+        return string.IsNullOrWhiteSpace(household) || Display.SamePhone(household, line);
+    }
+
+    private bool VoicemailUsesSelectedLine(VoicemailDto voicemail) =>
+        VoicemailUsesLine(voicemail, SelectedFrom);
+
+    private bool VoicemailUsesLine(VoicemailDto voicemail, string? line)
+    {
+        if (string.IsNullOrWhiteSpace(line))
+            return true;
+        if (!string.IsNullOrEmpty(voicemail.CallId) && _calls.TryGetValue(voicemail.CallId, out var call))
+            return CallUsesLine(call, line);
+        return true;
+    }
+
+    private bool ConversationTouchesLine(ConversationDto conversation, string line)
+    {
+        var calls = _calls.Values.Where(c => Display.SamePhone(Display.CallPeerE164(c), conversation.PeerE164)).ToList();
+        if (calls.Count == 0)
+            return true;
+        return calls.Any(c => CallUsesLine(c, line));
     }
 
     private void ApplyNumbers(NumbersResponse? payload)

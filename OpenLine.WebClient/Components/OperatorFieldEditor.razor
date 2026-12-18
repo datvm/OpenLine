@@ -1,0 +1,44 @@
+@if (Field.Secret)
+{
+    <SecretField Label="@Field.Label"
+                 Stored="@Stored"
+                 FromEnv="@FromEnv"
+                 EnvName="@Field.EnvName"
+                 CanSave="@CanSaveSecrets"
+                 Draft="@Draft"
+                 DraftChanged="DraftChanged"
+                 OnClear="OnClear" />
+}
+else
+{
+    <label class="os-field @(Field.Multiline ? "os-wide" : null)">
+        <span>@Field.Label</span>
+        @if (Field.Multiline)
+        {
+            <textarea rows="8" value="@Draft" @onchange="OnPublicChange"
+                      placeholder="@Field.Placeholder" spellcheck="false" disabled="@FromEnv"></textarea>
+        }
+        else
+        {
+            <input value="@Draft" @onchange="OnPublicChange"
+                   placeholder="@Field.Placeholder" autocomplete="off" disabled="@FromEnv" />
+        }
+    </label>
+    @if (FromEnv)
+    {
+        <p class="os-help os-wide">Set by the Worker environment (<code>@Field.EnvName</code>).</p>
+    }
+}
+
+@code {
+    [Parameter, EditorRequired] public AdminConfig.OperatorField Field { get; set; } = default!;
+    [Parameter] public string Draft { get; set; } = "";
+    [Parameter] public bool Stored { get; set; }
+    [Parameter] public bool FromEnv { get; set; }
+    [Parameter] public bool CanSaveSecrets { get; set; }
+    [Parameter] public EventCallback<string> DraftChanged { get; set; }
+    [Parameter] public EventCallback OnClear { get; set; }
+
+    private Task OnPublicChange(ChangeEventArgs e) =>
+        DraftChanged.InvokeAsync(e.Value?.ToString() ?? string.Empty);
+}

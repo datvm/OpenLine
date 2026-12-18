@@ -1,0 +1,256 @@
+@inject AppState State
+@inject NavigationManager Nav
+@inject IJSRuntime Js
+@implements IDisposable
+
+<div class="ol-convhead">
+    <a class="ol-icon ol-back" href="/" aria-label="Back"><Icon Name="arrow-left" /></a>
+    <span class="ol-avatar"><Icon Name="user-round" /></span>
+    <div class="ol-person">
+        <strong>@Display.Phone(PeerE164)</strong>
+    </div>
+    <button type="button" class="ol-call" disabled="@(!CanCall)" @onclick="CallAsync">
+        <Icon Name="phone" /> Call
+    </button>
+</div>
+
+<div class="ol-timeline" @ref="_timeline">
+    @if (!_items.Any())
+    {
+        <p class="ol-empty">No calls or messages yet.</p>
+    }
+    else
+    {
+        DateTime? lastDay = null;
+        @foreach (var item in _items)
+        {
+            var day = Display.LocalDate(item.At);
+            if (lastDay != day)
+            {
+                lastDay = day;
+                <div class="ol-day">@Display.DayLabel(item.At)</div>
+            }
+
+            if (item.Message is { } message)
+            {
+                var outgoing = string.Equals(message.Direction, "outbound", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(message.Direction, "outgoing", StringComparison.OrdinalIgnoreCase);
+                var failed = outgoing && Display.DeliveryFailed(message.DeliveryStatus);
+                <div class="ol-message @(outgoing ? "out" : "in") @(failed ? "failed" : null)">
+                    <div class="ol-bubble">@(message.Body ?? "")</div>
+                    <span class="ol-meta">
+                        @Display.TimeOfDay(message.CreatedAt)
+                        @if (outgoing)
+                        {
+                            <text> · You</text>
+                            @if (Display.DeliveryLabel(message.DeliveryStatus) is { } label)
+                            {
+                                <span class="@(failed ? "ol-delivery-failed" : null)"> · @label</span>
+                            }
+                        }
+                    </span>
+                    @if (failed && !string.IsNullOrWhiteSpace(message.ErrorMessage))
+                    {
+                        <div class="ol-bubble-error">@message.ErrorMessage</div>
+                    }
+                </div>
+            }
+            else if (item.Call is { } call)
+            {
+                <div class="ol-callrecord @(Display.IsMissed(call) ? "missed" : null)">
+                    <Icon Name="@(Display.IsMissed(call) ? "phone-missed" : Display.DirectionIsInbound(call.Direction) ? "phone" : "phone-outgoing")" />
+                    <div>
+                        @Display.CallSummary(call)
+                        <small>
+                            @Display.TimeOfDay(call.StartedAt ?? call.UpdatedAt)
+                            @if (!string.IsNullOrEmpty(call.AnsweredByEmail)
+                                 && !string.Equals(call.Status, "bot", StringComparison.OrdinalIgnoreCase))
+                            {
+                                <text> · Answered by @call.AnsweredByEmail</text>
+                            }
+                        </small>
+                        @if (call.AgentTurnCount > 0 || string.Equals(call.Status, "bot", StringComparison.OrdinalIgnoreCase))
+                        {
+                            <button type="button" class="os-mini" @onclick="() => ToggleTranscriptAsync(call)">
+                                @(_openTranscriptSid == call.TwilioCallSid ? "Hide messages" : "Assistant messages")
+                            </button>
+                        }
+                    </div>
+                </div>
+                @if (_openTranscriptSid == call.TwilioCallSid && _transcript is not null)
+                {
+                    @if (_transcript.Count == 0)
+                    {
+                        <p class="ol-empty">No assistant messages yet.</p>
+                    }
+                    else
+                    {
+                        <ul class="transcript">
+                            @foreach (var turn in _transcript)
+                            {
+                                <li>
+                                    <span class="muted">@(string.Equals(turn.Role, "agent", StringComparison.OrdinalIgnoreCase) ? "Assistant" : "Caller"):</span>
+                                    @turn.Text
+                                </li>
+                            }
+                        </ul>
+                    }
+                }
+            }
+        }
+    }
+</div>
+
+@if (!string.IsNullOrEmpty(_error))
+{
+    <p class="ol-notice field-error" role="status">@_error</p>
+}
+
+<form class="ol-compose" @onsubmit="SendAsync" @onsubmit:preventDefault>
+    <input aria-label="SMS message" placeholder="Write a message…" @bind="_body" @bind:event="oninput" required />
+    <button type="submit" class="ol-send" aria-label="Send message" disabled="@(!CanSend)">
+        <Icon Name="send" />
+    </button>
+</form>
+
+@code {
+    [Parameter] public string? ConversationId { get; set; }
+    [Parameter] public string? Peer { get; set; }
+
+    private readonly record struct TimelineEntry(DateTimeOffset At, MessageDto? Message, CallDto? Call);
+
+    private string _body = "";
+    private string? _error;
+    private string? _openTranscriptSid;
+    private IReadOnlyList<AgentTurnDto>? _transcript;
+    private IReadOnlyList<TimelineEntry> _items = [];
+    private ElementReference _timeline;
+    private int _itemCount;
+
+    private ConversationDto? Current =>
+        !string.IsNullOrEmpty(ConversationId) ? State.Conversation(ConversationId) : State.ConversationByPeer(Peer);
+
+    private string? PeerE164 => Current?.PeerE164 ?? Peer;
+
+    private bool CanSend => !string.IsNullOrWhiteSpace(_body) && !string.IsNullOrEmpty(PeerE164);
+
+    private bool CanCall =>
+        !string.IsNullOrEmpty(PeerE164) && !State.Voice.IsConnected && !State.Voice.IsCalling;
+
+    protected override void OnInitialized() => State.Changed += OnChanged;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        await LoadAsync();
+        Rebuild();
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (_items.Count != _itemCount || firstRender)
+        {
+            _itemCount = _items.Count;
+            try
+            {
+                await Js.InvokeVoidAsync("openLineApp.scrollToBottom", _timeline);
+            }
+            catch
+            {
+                // ignore
+            }
+        }
+    }
+
+    private void OnChanged()
+    {
+        Rebuild();
+        var id = Current?.Id;
+        if (!string.IsNullOrEmpty(id) && State.Conversation(id)?.Unread == true)
+            _ = State.MarkConversationReadAsync(id);
+        InvokeAsync(StateHasChanged);
+    }
+
+    private async Task LoadAsync()
+    {
+        var id = Current?.Id ?? ConversationId;
+        if (string.IsNullOrEmpty(id))
+            return;
+        await State.LoadThreadAsync(id);
+        await State.MarkConversationReadAsync(id);
+    }
+
+    private void Rebuild()
+    {
+        var peer = PeerE164;
+        var id = Current?.Id ?? ConversationId;
+        var messages = string.IsNullOrEmpty(id) ? [] : State.MessagesFor(id);
+        var calls = State.CallsForPeer(peer);
+        _items = messages.Select(m => new TimelineEntry(m.CreatedAt, m, null))
+            .Concat(calls.Select(c => new TimelineEntry(c.StartedAt ?? c.UpdatedAt ?? DateTimeOffset.MinValue, null, c)))
+            .OrderBy(e => e.At)
+            .ToList();
+    }
+
+    private async Task ToggleTranscriptAsync(CallDto call)
+    {
+        if (string.IsNullOrEmpty(call.TwilioCallSid))
+            return;
+        if (_openTranscriptSid == call.TwilioCallSid)
+        {
+            _openTranscriptSid = null;
+            _transcript = null;
+            return;
+        }
+
+        _openTranscriptSid = call.TwilioCallSid;
+        _transcript = await State.LoadTranscriptAsync(call.TwilioCallSid);
+    }
+
+    private async Task CallAsync()
+    {
+        _error = null;
+        if (string.IsNullOrEmpty(PeerE164) || !Display.TryNormalizeE164(PeerE164, out var e164))
+        {
+            _error = "This conversation has no destination number.";
+            return;
+        }
+
+        await State.ConnectAsync(e164);
+        if (!string.IsNullOrEmpty(State.ActionError))
+            _error = State.ActionError;
+    }
+
+    private async Task SendAsync()
+    {
+        _error = null;
+        if (string.IsNullOrEmpty(PeerE164) || !Display.TryNormalizeE164(PeerE164, out var e164))
+        {
+            _error = "This conversation has no destination number.";
+            return;
+        }
+
+        var body = _body.Trim();
+        if (body.Length == 0)
+            return;
+
+        var sent = await State.SendSmsAsync(e164, body);
+        if (sent is null)
+        {
+            _error = State.ActionError ?? "Could not send.";
+            return;
+        }
+
+        if (!string.IsNullOrEmpty(State.ActionError))
+            _error = State.ActionError;
+
+        _body = "";
+        Rebuild();
+        if (!string.IsNullOrEmpty(sent.ConversationId)
+            && !string.Equals(ConversationId, sent.ConversationId, StringComparison.Ordinal))
+        {
+            Nav.NavigateTo($"/messages/{sent.ConversationId}", replace: true);
+        }
+    }
+
+    public void Dispose() => State.Changed -= OnChanged;
+}

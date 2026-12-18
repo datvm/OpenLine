@@ -1,161 +1,242 @@
 @page "/settings"
+@page "/settings/{Page}"
+@layout SettingsLayout
 @inject AppState State
+@inject NavigationManager Nav
 @implements IDisposable
 
 <PageTitle>Settings — OpenLine</PageTitle>
-<h1>Settings</h1>
 
-<div class="page-tabs" role="tablist" aria-label="Settings">
-    <button type="button" role="tab" aria-selected="@(_tab == "profile")" @onclick='() => _tab = "profile"'>Profile</button>
-    @if (State.IsOwner)
-    {
-        <button type="button" role="tab" aria-selected="@(_tab == "admin")" @onclick='() => _tab = "admin"'>Admin Config</button>
-    }
-</div>
-
-@if (_tab == "admin" && State.IsOwner)
-{
-    <AdminConfig />
-}
-else
-{
-    <section class="panel" aria-label="Profile">
-        <h2>Me</h2>
-        <dl class="meta-list">
-            <div>
-                <dt>Email</dt>
-                <dd>@(State.Me?.Email ?? "—")</dd>
+<div class="os-layout">
+    <aside class="os-nav">
+        <h2>Settings</h2>
+        <div class="os-label">Personal</div>
+        <NavLink href="/settings" Match="NavLinkMatch.All">
+            <Icon Name="user-round" />
+            Profile
+        </NavLink>
+        @if (State.IsOwner)
+        {
+            <div class="os-label os-admin">
+                <Icon Name="shield-check" />
+                <span>Administration</span>
+                <small>Owner only</small>
             </div>
-            <div>
-                <dt>Role</dt>
-                <dd>@(State.IsOwner ? "Owner" : "Member")</dd>
-            </div>
-        </dl>
-        <form class="stack" @onsubmit="SaveMeAsync" @onsubmit:preventDefault>
-            <label>
-                Name
-                <input type="text" @bind="_name" />
-            </label>
-            <label>
-                Assistant prompt
-                <textarea rows="6" @bind="_agentPrompt" placeholder="Greeting: Hello, Luke is busy. I'm his assistant.&#10;Take a message. Ask for a name and a number."></textarea>
-            </label>
-            <p class="muted">Used when you hand a call to the assistant. A line starting with Greeting: is spoken first. The rest is instructions: personality, what to collect, and facts it may use.</p>
-            <label class="check">
-                <input type="checkbox" @bind="_notifySms" />
-                Notify for SMS
-            </label>
-            <label class="check">
-                <input type="checkbox" @bind="_notifyCalls" />
-                Notify for calls
-            </label>
-            <label class="check">
-                <input type="checkbox" @bind="_doNotRing" />
-                Do not ring
-            </label>
-            <p class="muted">
-                SMS push follows “Notify for SMS”. Call and voicemail push follow “Notify for calls”.
-                Do not ring, or turning off call notifications, mutes the incoming banner and call push
-                on your devices only. Everyone else in the household still rings.
-            </p>
-            <label>
-                Ring timeout (seconds)
-                <input type="number" min="5" max="120" @bind="_ringTimeoutSec" />
-            </label>
-            <label>
-                Hold music URL
-                <input type="url" @bind="_holdMusicUrl" placeholder="https://" autocomplete="off" />
-            </label>
-            <p class="muted">Public https audio the carrier can fetch (mp3 or wav). Household-wide.</p>
-            <div class="preset-row" role="group" aria-label="Hold music presets">
-                @foreach (var preset in HoldMusicPresets)
-                {
-                    <button type="button" class="btn compact" @onclick="() => _holdMusicUrl = preset.Url">@preset.Label</button>
-                }
-            </div>
-            <button type="submit" class="btn primary">Save</button>
-            @if (_saved)
+            <NavLink href="/settings/provider">
+                <Icon Name="phone" />
+                Provider
+            </NavLink>
+            <NavLink href="/settings/numbers">
+                <Icon Name="hash" />
+                Phone numbers
+            </NavLink>
+            <NavLink href="/settings/owners">
+                <Icon Name="users" />
+                Owners
+            </NavLink>
+            <NavLink href="/settings/push">
+                <Icon Name="bell" />
+                Push notifications
+            </NavLink>
+            <NavLink href="/settings/assistant">
+                <Icon Name="bot" />
+                Assistant
+            </NavLink>
+        }
+    </aside>
+    <main class="os-main" aria-live="polite">
+        @if (IsAdminPage)
+        {
+            @if (State.IsOwner)
             {
-                <p class="muted">Saved.</p>
+                <AdminConfig Section="@NormalizedPage" />
             }
-        </form>
-    </section>
-
-    <section class="panel" aria-label="This device">
-        <h2>This device</h2>
-        <dl class="meta-list">
-            <div>
-                <dt>Identity</dt>
-                <dd class="mono">@(State.ClientIdentity ?? "Not registered")</dd>
-            </div>
-            <div>
-                <dt>Client id</dt>
-                <dd class="mono">@(State.ClientId ?? "—")</dd>
-            </div>
-        </dl>
-        <p class="muted">This browser keeps a client identity until you revoke the session.</p>
-        @if (State.Voice.IsRegistered)
-        {
-            <p class="muted">This browser is registered for calls.</p>
-        }
-    </section>
-
-    <section class="panel" aria-label="Web push">
-        <h2>Web push</h2>
-        @if (State.PushEnabled)
-        {
-            <p>Push is enabled on this device.</p>
+            else
+            {
+                <p class="os-help">Administration is limited to household owners.</p>
+            }
         }
         else
         {
-            <p class="muted">Alerts for calls and messages while this tab is in the background.</p>
-            <button type="button" class="btn primary" @onclick="EnablePushAsync">Enable web push</button>
-        }
-    </section>
+            <div class="os-pagehead">
+                <div>
+                    <h2>Profile</h2>
+                    <p class="os-sub">Manage your personal settings.</p>
+                </div>
+            </div>
 
-    <section class="panel" aria-label="Sessions">
-        <h2>Sessions</h2>
-        @if (!State.Clients.Any())
-        {
-            <p class="empty">No sessions loaded.</p>
-        }
-        else
-        {
-            <ul class="rows">
-                @foreach (var client in State.Clients)
-                {
-                    var current = string.Equals(client.Id, State.ClientId, StringComparison.Ordinal)
-                        || string.Equals(client.Identity, State.ClientIdentity, StringComparison.Ordinal);
-                    <li class="row">
-                        <div>
-                            <div class="row-title">@(string.IsNullOrWhiteSpace(client.Label) ? client.Identity : client.Label)</div>
-                            <div class="muted">
-                                @(client.UserEmail ?? "")
-                                @if (current)
-                                {
-                                    <text> · this device</text>
-                                }
-                                @if (client.RevokedAt is not null)
-                                {
-                                    <text> · revoked</text>
-                                }
+            <section class="os-section">
+                <div class="os-sectionhead"><h3>Your account</h3></div>
+                <div class="os-sectionbody">
+                    <div class="os-fieldgrid">
+                        <label class="os-field">
+                            <span>Display name</span>
+                            <input type="text" @bind="_name" />
+                        </label>
+                        <label class="os-field">
+                            <span>Email address</span>
+                            <input type="email" value="@(State.Me?.Email ?? "")" readonly />
+                        </label>
+                        <div class="os-field">
+                            <span>Role</span>
+                            <div class="os-secretrow">
+                                <span class="os-secrettext">@(State.IsOwner ? "Owner" : "Member")</span>
                             </div>
-                            <div class="muted">Last seen @Display.When(client.LastSeen)</div>
                         </div>
-                        <div class="row-meta">
+                    </div>
+                </div>
+            </section>
+
+            <section class="os-section">
+                <div class="os-sectionhead"><h3>Notifications</h3></div>
+                <div class="os-sectionbody">
+                    <div class="os-fieldgrid">
+                        <label class="os-check os-wide">
+                            <input type="checkbox" @bind="_notifySms" />
+                            Notify for SMS
+                        </label>
+                        <label class="os-check os-wide">
+                            <input type="checkbox" @bind="_notifyCalls" />
+                            Notify for calls
+                        </label>
+                        <label class="os-check os-wide">
+                            <input type="checkbox" @bind="_doNotRing" />
+                            Do not ring
+                        </label>
+                    </div>
+                    <p class="os-help" style="margin-top: 10px;">
+                        SMS push follows “Notify for SMS”. Call and voicemail push follow “Notify for calls”.
+                        Do not ring, or turning off call notifications, mutes the incoming banner and call push
+                        on your devices only. Everyone else in the household still rings.
+                    </p>
+                    <div class="os-fieldgrid" style="margin-top: 14px;">
+                        <label class="os-field">
+                            <span>Ring timeout (seconds)</span>
+                            <input type="number" min="5" max="120" @bind="_ringTimeoutSec" />
+                        </label>
+                    </div>
+                </div>
+            </section>
+
+            <section class="os-section">
+                <div class="os-sectionhead"><h3>Hold music</h3></div>
+                <div class="os-sectionbody">
+                    <label class="os-field">
+                        <span>Hold music URL</span>
+                        <input type="url" @bind="_holdMusicUrl" placeholder="https://" autocomplete="off" />
+                    </label>
+                    <p class="os-help" style="margin-top: 8px;">Public https audio the carrier can fetch (mp3 or wav). Household-wide.</p>
+                    <div class="preset-row" role="group" aria-label="Hold music presets" style="margin-top: 10px;">
+                        @foreach (var preset in HoldMusicPresets)
+                        {
+                            <button type="button" class="os-secondary" @onclick="() => _holdMusicUrl = preset.Url">@preset.Label</button>
+                        }
+                    </div>
+                </div>
+            </section>
+
+            <section class="os-section">
+                <div class="os-sectionhead"><h3>Assistant prompt</h3></div>
+                <div class="os-sectionbody">
+                    <label class="os-field">
+                        <span>Your assistant prompt</span>
+                        <textarea rows="6" @bind="_agentPrompt" placeholder="@PromptPlaceholder"></textarea>
+                    </label>
+                    <p class="os-help" style="margin-top: 8px;">
+                        Used when you hand a call to the assistant. A line starting with Greeting: is spoken first. The rest is instructions: personality, what to collect, and facts it may use.
+                    </p>
+                </div>
+            </section>
+
+            <div class="os-actions">
+                <span class="os-status @(_saveError ? "error" : null)" role="status">@_status</span>
+                <button type="button" class="os-primary" disabled="@_saving" @onclick="SaveMeAsync">Save profile</button>
+            </div>
+
+            <section class="os-section">
+                <div class="os-sectionhead"><h3>This device</h3></div>
+                <div class="os-row">
+                    <div class="os-rowmain">
+                        <b>Identity</b>
+                        <small class="mono">@(State.ClientIdentity ?? "Not registered")</small>
+                    </div>
+                </div>
+                <div class="os-row">
+                    <div class="os-rowmain">
+                        <b>Client id</b>
+                        <small class="mono">@(State.ClientId ?? "—")</small>
+                    </div>
+                </div>
+                <div class="os-sectionbody">
+                    <p class="os-help">This browser keeps a client identity until you revoke the session.@(State.Voice.IsRegistered ? " This browser is registered for calls." : "")</p>
+                </div>
+            </section>
+
+            <section class="os-section">
+                <div class="os-sectionhead"><h3>Web push</h3></div>
+                <div class="os-sectionbody">
+                    @if (State.PushEnabled)
+                    {
+                        <p>Push is enabled on this device.</p>
+                    }
+                    else
+                    {
+                        <p class="os-help">Alerts for calls and messages while this tab is in the background.</p>
+                        <div class="os-actions" style="margin-top: 12px;">
+                            <button type="button" class="os-primary" @onclick="EnablePushAsync">Enable web push</button>
+                        </div>
+                    }
+                    @if (!string.IsNullOrEmpty(State.ActionError) && _pushAttempted)
+                    {
+                        <p class="field-error" style="margin-top: 8px;">@State.ActionError</p>
+                    }
+                </div>
+            </section>
+
+            <section class="os-section">
+                <div class="os-sectionhead"><h3>Sessions</h3></div>
+                @if (!State.Clients.Any())
+                {
+                    <div class="os-sectionbody"><p class="os-help">No sessions loaded.</p></div>
+                }
+                else
+                {
+                    @foreach (var client in State.Clients)
+                    {
+                        var current = string.Equals(client.Id, State.ClientId, StringComparison.Ordinal)
+                            || string.Equals(client.Identity, State.ClientIdentity, StringComparison.Ordinal);
+                        <div class="os-row">
+                            <div class="os-avatar">@Display.Initials(client.Label, client.UserEmail)</div>
+                            <div class="os-rowmain">
+                                <b>@(string.IsNullOrWhiteSpace(client.Label) ? client.Identity : client.Label)</b>
+                                <small>
+                                    @(client.UserEmail ?? "")
+                                    @if (current)
+                                    {
+                                        <text> · this device</text>
+                                    }
+                                    @if (client.RevokedAt is not null)
+                                    {
+                                        <text> · revoked</text>
+                                    }
+                                    <text> · Last seen @Display.When(client.LastSeen)</text>
+                                </small>
+                            </div>
                             @if (client.RevokedAt is null)
                             {
-                                <button type="button" class="btn" @onclick="() => RevokeAsync(client.Id)">Revoke</button>
+                                <button type="button" class="os-danger" @onclick="() => RevokeAsync(client.Id)">Revoke</button>
                             }
                         </div>
-                    </li>
+                    }
                 }
-            </ul>
+            </section>
         }
-    </section>
-}
+    </main>
+</div>
 
 @code {
+    [Parameter] public string? Page { get; set; }
+
     private static readonly (string Label, string Url)[] HoldMusicPresets =
     [
         ("Classical", "https://s3.amazonaws.com/com.twilio.sounds.music/BusyStrings.mp3"),
@@ -163,7 +244,14 @@ else
         ("Chopin", "https://s3.amazonaws.com/com.twilio.sounds.music/ith_chopin-15-2.mp3"),
     ];
 
-    private string _tab = "profile";
+    private const string PromptPlaceholder =
+        "Greeting: Hello, Luke is busy. I'm his assistant.\nTake a message. Ask for a name and a number.";
+
+    private static readonly HashSet<string> AdminPages = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "provider", "numbers", "owners", "push", "assistant"
+    };
+
     private string _name = "";
     private string _agentPrompt = "";
     private bool _notifySms;
@@ -171,9 +259,15 @@ else
     private bool _doNotRing;
     private int _ringTimeoutSec = 20;
     private string _holdMusicUrl = HoldMusicPresets[0].Url;
-    private bool _saved;
+    private string? _status;
+    private bool _saveError;
+    private bool _saving;
     private bool _hydrated;
     private bool _ownerAdminRequested;
+    private bool _pushAttempted;
+
+    private string NormalizedPage => string.IsNullOrWhiteSpace(Page) ? "profile" : Page.Trim().ToLowerInvariant();
+    private bool IsAdminPage => AdminPages.Contains(NormalizedPage);
 
     protected override void OnInitialized()
     {
@@ -186,16 +280,24 @@ else
         await State.LoadClientsAsync();
         await EnsureOwnerAdminAsync();
         HydrateFromMe();
+        GuardAdminRoute();
     }
+
+    protected override void OnParametersSet() => GuardAdminRoute();
 
     private void OnChanged()
     {
         HydrateFromMe();
+        GuardAdminRoute();
         InvokeAsync(StateHasChanged);
         if (!_ownerAdminRequested && State.IsOwner)
             InvokeAsync(EnsureOwnerAdminAsync);
-        if (_tab == "admin" && !State.IsOwner)
-            _tab = "profile";
+    }
+
+    private void GuardAdminRoute()
+    {
+        if (IsAdminPage && State.Ready && !State.IsOwner)
+            Nav.NavigateTo("/settings");
     }
 
     private async Task EnsureOwnerAdminAsync()
@@ -227,7 +329,9 @@ else
 
     private async Task SaveMeAsync()
     {
-        _saved = false;
+        _saving = true;
+        _saveError = false;
+        _status = "Saving…";
         await State.SaveMeAsync(new UpdateMeRequest(
             Name: _name,
             NotifySms: _notifySms,
@@ -236,11 +340,24 @@ else
             RingTimeoutSec: _ringTimeoutSec,
             HoldMusicUrl: _holdMusicUrl,
             AgentPrompt: _agentPrompt));
+        _saving = false;
         if (State.ActionError is null)
-            _saved = true;
+        {
+            _status = "Saved.";
+            _saveError = false;
+        }
+        else
+        {
+            _status = State.ActionError;
+            _saveError = true;
+        }
     }
 
-    private Task EnablePushAsync() => State.EnablePushAsync();
+    private async Task EnablePushAsync()
+    {
+        _pushAttempted = true;
+        await State.EnablePushAsync();
+    }
 
     private Task RevokeAsync(string id) => State.RevokeClientAsync(id);
 

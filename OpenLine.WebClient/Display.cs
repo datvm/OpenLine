@@ -19,13 +19,46 @@ public static class Display
         if (string.IsNullOrWhiteSpace(e164))
             return "Unknown";
 
-        var digits = new string(e164.Where(char.IsDigit).ToArray());
+        var digits = PhoneKey(e164);
         if (digits.Length == 11 && digits[0] == '1')
             return $"({digits[1..4]}) {digits[4..7]}-{digits[7..11]}";
         if (digits.Length == 10)
             return $"({digits[0..3]}) {digits[3..6]}-{digits[6..10]}";
 
         return e164;
+    }
+
+    public static string PhoneKey(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+            return "";
+
+        var digits = new string(value.Where(char.IsDigit).ToArray());
+        if (digits.Length == 10)
+            return "1" + digits;
+        return digits;
+    }
+
+    public static bool SamePhone(string? a, string? b)
+    {
+        var left = PhoneKey(a);
+        var right = PhoneKey(b);
+        return left.Length > 0 && left == right;
+    }
+
+    public static string Initials(string? name, string? email = null)
+    {
+        var source = string.IsNullOrWhiteSpace(name) ? email : name;
+        if (string.IsNullOrWhiteSpace(source))
+            return "";
+
+        var parts = source.Split([' ', '.', '@'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        if (parts.Length == 0)
+            return "";
+        if (parts.Length == 1)
+            return parts[0].Length == 1 ? parts[0].ToUpperInvariant() : parts[0][..2].ToUpperInvariant();
+
+        return $"{char.ToUpperInvariant(parts[0][0])}{char.ToUpperInvariant(parts[1][0])}";
     }
 
     public static string When(DateTimeOffset? value)
@@ -38,10 +71,37 @@ public static class Display
         if (local.Date == today)
             return local.ToString("h:mm tt");
         if (local.Date == today.AddDays(-1))
-            return "Yesterday " + local.ToString("h:mm tt");
+            return "Yesterday";
 
-        return local.ToString("MMM d, h:mm tt");
+        if (local.Date > today.AddDays(-7))
+            return local.ToString("ddd");
+
+        return local.ToString("MMM d");
     }
+
+    public static string TimeOfDay(DateTimeOffset? value)
+    {
+        if (value is null)
+            return "";
+        return value.Value.ToLocalTime().ToString("h:mm tt");
+    }
+
+    public static string DayLabel(DateTimeOffset? value)
+    {
+        if (value is null)
+            return "";
+
+        var local = value.Value.ToLocalTime().Date;
+        var today = DateTimeOffset.Now.Date;
+        if (local == today)
+            return "Today, " + local.ToString("MMM d");
+        if (local == today.AddDays(-1))
+            return "Yesterday";
+        return local.ToString("dddd, MMM d");
+    }
+
+    public static DateTime LocalDate(DateTimeOffset? value) =>
+        (value ?? DateTimeOffset.Now).ToLocalTime().Date;
 
     public static string Duration(int? seconds)
     {
@@ -64,8 +124,45 @@ public static class Display
             : elapsed.ToString(@"m\:ss");
     }
 
-    public static string CallPeer(CallDto call) =>
-        DirectionIsInbound(call.Direction) ? Phone(call.FromE164) : Phone(call.ToE164);
+    public static string CallPeer(CallDto call) => Phone(CallPeerE164(call));
+
+    public static string? CallPeerE164(CallDto call) =>
+        DirectionIsInbound(call.Direction) ? call.FromE164 : call.ToE164;
+
+    public static string? CallLineE164(CallDto call) =>
+        DirectionIsInbound(call.Direction) ? call.ToE164 : call.FromE164;
+
+    public static bool IsMissed(CallDto call)
+    {
+        if (!DirectionIsInbound(call.Direction))
+            return false;
+
+        var status = call.Status ?? "";
+        return status.Equals("no-answer", StringComparison.OrdinalIgnoreCase)
+            || status.Equals("canceled", StringComparison.OrdinalIgnoreCase)
+            || status.Equals("cancelled", StringComparison.OrdinalIgnoreCase);
+    }
+
+    public static string CallSummary(CallDto call)
+    {
+        if (IsMissed(call))
+            return "Missed call";
+        if (string.Equals(call.Status, "voicemail", StringComparison.OrdinalIgnoreCase))
+            return "Voicemail";
+        if (string.Equals(call.Status, "bot", StringComparison.OrdinalIgnoreCase))
+            return string.IsNullOrEmpty(Duration(call.DurationSec))
+                ? "Assistant"
+                : $"Assistant · {Duration(call.DurationSec)}";
+        if (string.Equals(call.Status, "ringing", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(call.Status, "queued", StringComparison.OrdinalIgnoreCase))
+        {
+            return DirectionIsInbound(call.Direction) ? "Incoming call" : "Calling";
+        }
+
+        var label = DirectionIsInbound(call.Direction) ? "Incoming call" : "Outgoing call";
+        var duration = Duration(call.DurationSec);
+        return string.IsNullOrEmpty(duration) ? label : $"{label} · {duration}";
+    }
 
     public static string? DeliveryLabel(string? status) => (status ?? "").ToLowerInvariant() switch
     {
