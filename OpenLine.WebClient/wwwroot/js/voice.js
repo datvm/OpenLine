@@ -1,10 +1,14 @@
 // Voice audio stays in the browser. Never send MediaStream/PCM into WASM.
-// C# may only call: init, register, unregister, accept, armAutoAccept, disarmAutoAccept, ignore, hangup, mute, connect, destroy, microphoneStatus, requestMicrophone, startRingtone, stopRingtone.
+// C# may only call: init, register, unregister, accept, armAutoAccept, disarmAutoAccept, ignore, hangup, mute, connect, destroy, microphoneStatus, requestMicrophone, startRingtone, stopRingtone, listAudioDevices, setAudioInput, setAudioOutput, setInputVolume, setOutputVolume.
 // microphoneStatus re-queries the Permissions API and reports OnMicrophoneStatus when the grant changes.
 // Load exactly one SDK from token.provider (Twilio.Device or @signalwire/js).
 (function (global) {
   const TWILIO_SDK = "https://cdn.jsdelivr.net/npm/@twilio/voice-sdk@2.19.0/dist/twilio.min.js";
   const SIGNALWIRE_SDK = "https://cdn.jsdelivr.net/npm/@signalwire/js@4.0.0-rc.5/+esm";
+  const AUDIO_INPUT_KEY = "openline.audio.inputDeviceId";
+  const AUDIO_OUTPUT_KEY = "openline.audio.outputDeviceId";
+  const AUDIO_INPUT_VOL_KEY = "openline.audio.inputVolume";
+  const AUDIO_OUTPUT_VOL_KEY = "openline.audio.outputVolume";
 
   const voice = {
     _provider: null,
@@ -17,8 +21,270 @@
     _autoAcceptNext: false,
     _autoAcceptTimer: null,
     _swIncoming: null,
-    _micPermission: null
+    _micPermission: null,
+    _inputId: "default",
+    _outputId: "default",
+    _inputVolume: 1,
+    _outputVolume: 1,
+    _lastDevices: [],
+    _processorsBound: false,
+    _inputProcessor: null,
+    _outputProcessor: null,
+    _inputGraph: null,
+    _outputGraph: null,
+    _audioCtx: null,
+    _deviceWatch: false
   };
+
+  function clampVolume(value) {
+    const n = Number(value);
+    if (!Number.isFinite(n)) return 1;
+    return Math.min(1, Math.max(0, n));
+  }
+
+  function loadAudioPrefs() {
+    try {
+      voice._inputId = localStorage.getItem(AUDIO_INPUT_KEY) || "default";
+      voice._outputId = localStorage.getItem(AUDIO_OUTPUT_KEY) || "default";
+      const inputVol = localStorage.getItem(AUDIO_INPUT_VOL_KEY);
+      const outputVol = localStorage.getItem(AUDIO_OUTPUT_VOL_KEY);
+      voice._inputVolume = inputVol == null ? 1 : clampVolume(inputVol);
+      voice._outputVolume = outputVol == null ? 1 : clampVolume(outputVol);
+    } catch (_) {
+      voice._inputId = "default";
+      voice._outputId = "default";
+      voice._inputVolume = 1;
+      voice._outputVolume = 1;
+    }
+  }
+
+  function persistAudioPrefs() {
+    try {
+      localStorage.setItem(AUDIO_INPUT_KEY, voice._inputId || "default");
+      localStorage.setItem(AUDIO_OUTPUT_KEY, voice._outputId || "default");
+      localStorage.setItem(AUDIO_INPUT_VOL_KEY, String(voice._inputVolume));
+      localStorage.setItem(AUDIO_OUTPUT_VOL_KEY, String(voice._outputVolume));
+    } catch (_) {
+      /* private mode */
+    }
+  }
+
+  function outputSelectionSupported() {
+    return typeof HTMLMediaElement !== "undefined"
+      && typeof HTMLMediaElement.prototype.setSinkId === "function";
+  }
+
+  function ensureAudioCtx() {
+    if (voice._audioCtx && voice._audioCtx.state !== "closed") return voice._audioCtx;
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return null;
+    voice._audioCtx = new AC();
+    return voice._audioCtx;
+  }
+
+  function createGainProcessor(kind) {
+    const graph = { source: null, gain: null, dest: null };
+    return {
+      async createProcessedStream(stream) {
+        const ctx = ensureAudioCtx();
+        if (!ctx) return stream;
+        if (ctx.state === "suspended") {
+          try { await ctx.resume(); } catch (_) { /* autoplay */ }
+        }
+        graph.source = ctx.createMediaStreamSource(stream);
+        graph.gain = ctx.createGain();
+        graph.gain.gain.value = kind === "input" ? voice._inputVolume : voice._outputVolume;
+        graph.dest = ctx.createMediaStreamDestination();
+        graph.source.connect(graph.gain);
+        graph.gain.connect(graph.dest);
+        if (kind === "input") voice._inputGraph = graph;
+        else voice._outputGraph = graph;
+        return graph.dest.stream;
+      },
+      async destroyProcessedStream() {
+        try { graph.source?.disconnect(); } catch (_) { /* ignore */ }
+        try { graph.gain?.disconnect(); } catch (_) { /* ignore */ }
+        try { graph.dest?.disconnect(); } catch (_) { /* ignore */ }
+        graph.source = graph.gain = graph.dest = null;
+      }
+    };
+  }
+
+  function mapDevices(devices, kind, fallback) {
+    const list = [];
+    const seen = new Set();
+    (devices || []).forEach((device, index) => {
+      if (device.kind !== kind) return;
+      const id = device.deviceId || "default";
+      if (seen.has(id)) return;
+      seen.add(id);
+      list.push({
+        id,
+        label: device.label || `${fallback} ${index + 1}`
+      });
+    });
+    if (!list.some((device) => device.id === "default")) {
+      list.unshift({ id: "default", label: "System default" });
+    }
+    return list;
+  }
+
+  function rememberDisconnected(list, savedId, kindLabel) {
+    if (!savedId || savedId === "default") return list;
+    if (list.some((device) => device.id === savedId)) return list;
+    return [{ id: savedId, label: `Saved ${kindLabel} (disconnected)` }, ...list];
+  }
+
+  async function snapshot() {
+    bindDeviceWatch();
+    let devices = [];
+    try {
+      devices = await navigator.mediaDevices.enumerateDevices();
+    } catch (_) {
+      devices = [];
+    }
+    voice._lastDevices = devices;
+    const inputs = rememberDisconnected(
+      mapDevices(devices, "audioinput", "Microphone"),
+      voice._inputId,
+      "microphone"
+    );
+    const outputs = rememberDisconnected(
+      mapDevices(devices, "audiooutput", "Speaker"),
+      voice._outputId,
+      "speaker"
+    );
+    return {
+      inputs,
+      outputs,
+      inputId: voice._inputId || "default",
+      outputId: voice._outputId || "default",
+      inputVolume: voice._inputVolume,
+      outputVolume: voice._outputVolume,
+      outputSelectionSupported: outputSelectionSupported()
+    };
+  }
+
+  function bindDeviceWatch() {
+    if (voice._deviceWatch || !navigator.mediaDevices) return;
+    voice._deviceWatch = true;
+    const report = () => {
+      void snapshot().then((state) => invoke("OnAudioDevices", state));
+    };
+    if (typeof navigator.mediaDevices.addEventListener === "function") {
+      navigator.mediaDevices.addEventListener("devicechange", report);
+    } else {
+      navigator.mediaDevices.ondevicechange = report;
+    }
+  }
+
+  function applyOutputElements() {
+    const processed = !!voice._processorsBound;
+    const volume = processed ? 1 : voice._outputVolume;
+    const sink = !voice._outputId || voice._outputId === "default" ? "default" : voice._outputId;
+    const audio = remoteAudio();
+    audio.volume = volume;
+    if (typeof audio.setSinkId === "function") {
+      audio.setSinkId(sink).catch(() => { });
+    }
+    document.querySelectorAll("audio").forEach((el) => {
+      el.volume = volume;
+      if (el !== audio && typeof el.setSinkId === "function") {
+        el.setSinkId(sink).catch(() => { });
+      }
+    });
+  }
+
+  function inputTrackConstraints() {
+    const id = voice._inputId;
+    if (!id || id === "default") return true;
+    return { deviceId: { ideal: id } };
+  }
+
+  async function applyTwilioOutput() {
+    const audio = voice._device && voice._device.audio;
+    if (!audio) {
+      applyOutputElements();
+      return;
+    }
+    if (!voice._processorsBound) {
+      voice._inputProcessor = createGainProcessor("input");
+      voice._outputProcessor = createGainProcessor("output");
+      try {
+        await audio.addProcessor(voice._inputProcessor, false);
+        await audio.addProcessor(voice._outputProcessor, true);
+        voice._processorsBound = true;
+      } catch (err) {
+        console.warn("OpenLine audio processors", err);
+        voice._processorsBound = false;
+      }
+      if (typeof audio.on === "function") {
+        audio.on("deviceChange", () => {
+          void snapshot().then((state) => invoke("OnAudioDevices", state));
+        });
+      }
+    }
+    if (audio.isOutputSelectionSupported !== false) {
+      const outputId = voice._outputId || "default";
+      try { await audio.speakerDevices.set(outputId); } catch (_) { /* unsupported / missing id */ }
+      try { await audio.ringtoneDevices.set(outputId); } catch (_) { /* unsupported / missing id */ }
+    }
+    applyOutputElements();
+  }
+
+  async function applyTwilioInput() {
+    const audio = voice._device && voice._device.audio;
+    if (!audio || typeof audio.setInputDevice !== "function") return;
+    try {
+      await audio.setInputDevice(voice._inputId || "default");
+    } catch (_) {
+      /* Firefox / missing device */
+    }
+  }
+
+  async function prepareCallAudio() {
+    await applyTwilioOutput();
+    await applyTwilioInput();
+  }
+
+  async function listAudioDevices() {
+    return snapshot();
+  }
+
+  async function setAudioInput(id) {
+    voice._inputId = id || "default";
+    persistAudioPrefs();
+    if (voice._call) await applyTwilioInput();
+    return snapshot();
+  }
+
+  async function setAudioOutput(id) {
+    voice._outputId = id || "default";
+    persistAudioPrefs();
+    await applyTwilioOutput();
+    return snapshot();
+  }
+
+  async function setInputVolume(value) {
+    voice._inputVolume = clampVolume(value);
+    persistAudioPrefs();
+    if (voice._inputGraph && voice._inputGraph.gain) {
+      voice._inputGraph.gain.gain.value = voice._inputVolume;
+    }
+    return snapshot();
+  }
+
+  async function setOutputVolume(value) {
+    voice._outputVolume = clampVolume(value);
+    persistAudioPrefs();
+    if (voice._outputGraph && voice._outputGraph.gain) {
+      voice._outputGraph.gain.gain.value = voice._outputVolume;
+    }
+    applyOutputElements();
+    return snapshot();
+  }
+
+  loadAudioPrefs();
 
   function invoke(method, ...args) {
     if (!voice._dotnet) return;
@@ -86,11 +352,14 @@
     const audio = remoteAudio();
     const apply = (stream) => {
       if (stream) audio.srcObject = stream;
+      applyOutputElements();
     };
     if (call.remoteStream$ && typeof call.remoteStream$.subscribe === "function") {
       call.remoteStream$.subscribe(apply);
     } else if (call.remoteStream) {
       apply(call.remoteStream);
+    } else {
+      applyOutputElements();
     }
   }
 
@@ -111,7 +380,10 @@
       if (status === "closed") finish("OnDisconnect");
     }, 400);
 
-    call.on("accept", () => invoke("OnConnect"));
+    call.on("accept", () => {
+      applyOutputElements();
+      invoke("OnConnect");
+    });
     call.on("disconnect", () => finish("OnDisconnect"));
     call.on("cancel", () => finish("OnCancel"));
     call.on("reject", () => finish("OnCancel"));
@@ -192,6 +464,7 @@
     device.on("error", (err) => invoke("OnError", errorMessage(err)));
     voice._device = device;
     voice._identity = identity;
+    await applyTwilioOutput();
   }
 
   async function initSignalWire(token, identity) {
@@ -300,12 +573,15 @@
 
   async function acceptCall(call) {
     if (!call) return;
+    await prepareCallAudio();
     if (typeof call.answer === "function") {
-      await call.answer({ audio: true, video: false });
+      await call.answer({ audio: inputTrackConstraints(), video: false });
+      applyOutputElements();
       return;
     }
     if (typeof call.accept === "function") {
-      await call.accept();
+      await call.accept({ rtcConstraints: { audio: inputTrackConstraints() } });
+      applyOutputElements();
     }
   }
 
@@ -370,6 +646,9 @@
       voice._device?.disconnectAll();
     } catch (_) { /* ignore */ }
     voice._call = null;
+    try {
+      await voice._device?.audio?.unsetInputDevice();
+    } catch (_) { /* ignore */ }
   }
 
   function mute(muted) {
@@ -396,8 +675,13 @@
       params.From = fromE164;
       params.from = fromE164;
     }
-    const call = await voice._device.connect({ params });
+    await prepareCallAudio();
+    const call = await voice._device.connect({
+      params,
+      rtcConstraints: { audio: inputTrackConstraints() }
+    });
     bindTwilioCall(call);
+    applyOutputElements();
     return "";
   }
 
@@ -426,6 +710,15 @@
     voice._registering = null;
     voice._swIncoming = null;
     voice._provider = null;
+    voice._processorsBound = false;
+    voice._inputProcessor = null;
+    voice._outputProcessor = null;
+    voice._inputGraph = null;
+    voice._outputGraph = null;
+    if (voice._audioCtx) {
+      try { await voice._audioCtx.close(); } catch (_) { /* ignore */ }
+      voice._audioCtx = null;
+    }
   }
 
   async function destroy() {
@@ -470,7 +763,10 @@
   async function requestMicrophone() {
     const stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
     stream.getTracks().forEach((track) => track.stop());
-    return microphoneStatus();
+    const status = await microphoneStatus();
+    const devices = await snapshot();
+    invoke("OnAudioDevices", devices);
+    return status;
   }
 
   function stopRingtone() {
@@ -498,11 +794,14 @@
     if (!AC) return;
     const ctx = new AC();
     voice._ringCtx = ctx;
+    if (typeof ctx.setSinkId === "function" && voice._outputId && voice._outputId !== "default") {
+      ctx.setSinkId(voice._outputId).catch(() => { });
+    }
     const chirp = () => {
       if (!voice._ringCtx) return;
       if (ctx.state === "suspended") ctx.resume().catch(() => { });
       const gain = ctx.createGain();
-      gain.gain.value = 0.08;
+      gain.gain.value = 0.08 * voice._outputVolume;
       gain.connect(ctx.destination);
       const oscs = [440, 480].map((freq) => {
         const osc = ctx.createOscillator();
@@ -534,6 +833,11 @@
     microphoneStatus,
     requestMicrophone,
     startRingtone,
-    stopRingtone
+    stopRingtone,
+    listAudioDevices,
+    setAudioInput,
+    setAudioOutput,
+    setInputVolume,
+    setOutputVolume
   };
 })(window);

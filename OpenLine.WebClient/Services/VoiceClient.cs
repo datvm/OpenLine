@@ -25,6 +25,7 @@ public sealed class VoiceClient : IAsyncDisposable
     public string? LastError { get; private set; }
     public string MicrophonePermission { get; private set; } = "unknown";
     public DateTimeOffset? ConnectedAt { get; private set; }
+    public AudioDevicesState Audio { get; private set; } = new();
 
     public void ClearError()
     {
@@ -43,6 +44,7 @@ public sealed class VoiceClient : IAsyncDisposable
         var next = string.IsNullOrWhiteSpace(provider) ? "twilio" : provider.Trim();
         await _js.InvokeVoidAsync("openLineVoice.init", token, identity, next, _self);
         _initialized = true;
+        await RefreshAudioDevicesAsync();
         Notify();
     }
 
@@ -79,7 +81,67 @@ public sealed class VoiceClient : IAsyncDisposable
     public async Task<string> RequestMicrophoneAsync()
     {
         var status = await _js.InvokeAsync<string>("openLineVoice.requestMicrophone");
+        await RefreshAudioDevicesAsync();
         return RememberMicrophone(status);
+    }
+
+    public async Task RefreshAudioDevicesAsync()
+    {
+        try
+        {
+            ApplyAudio(await _js.InvokeAsync<AudioDevicesState>("openLineVoice.listAudioDevices"));
+        }
+        catch
+        {
+            // enumerateDevices can throw before a gesture.
+        }
+    }
+
+    public async Task SetAudioInputAsync(string? id)
+    {
+        ApplyAudio(await _js.InvokeAsync<AudioDevicesState>("openLineVoice.setAudioInput", id ?? "default"));
+        Notify();
+    }
+
+    public async Task SetAudioOutputAsync(string? id)
+    {
+        ApplyAudio(await _js.InvokeAsync<AudioDevicesState>("openLineVoice.setAudioOutput", id ?? "default"));
+        Notify();
+    }
+
+    public Task SetInputVolumeAsync(double volume)
+    {
+        Audio.InputVolume = Math.Clamp(volume, 0, 1);
+        return _js.InvokeVoidAsync("openLineVoice.setInputVolume", Audio.InputVolume).AsTask();
+    }
+
+    public Task SetOutputVolumeAsync(double volume)
+    {
+        Audio.OutputVolume = Math.Clamp(volume, 0, 1);
+        return _js.InvokeVoidAsync("openLineVoice.setOutputVolume", Audio.OutputVolume).AsTask();
+    }
+
+    [JSInvokable]
+    public Task OnAudioDevices(AudioDevicesState state)
+    {
+        ApplyAudio(state);
+        Notify();
+        return Task.CompletedTask;
+    }
+
+    private void ApplyAudio(AudioDevicesState? state)
+    {
+        if (state is null)
+            return;
+        Audio = state;
+        Audio.Inputs ??= [];
+        Audio.Outputs ??= [];
+        Audio.InputVolume = Math.Clamp(Audio.InputVolume, 0, 1);
+        Audio.OutputVolume = Math.Clamp(Audio.OutputVolume, 0, 1);
+        if (string.IsNullOrWhiteSpace(Audio.InputId))
+            Audio.InputId = "default";
+        if (string.IsNullOrWhiteSpace(Audio.OutputId))
+            Audio.OutputId = "default";
     }
 
     [JSInvokable]
@@ -257,4 +319,21 @@ public sealed class VoiceClient : IAsyncDisposable
         _self?.Dispose();
         _self = null;
     }
+}
+
+public sealed class AudioDevicesState
+{
+    public List<AudioDeviceOption> Inputs { get; set; } = [];
+    public List<AudioDeviceOption> Outputs { get; set; } = [];
+    public string InputId { get; set; } = "default";
+    public string OutputId { get; set; } = "default";
+    public double InputVolume { get; set; } = 1;
+    public double OutputVolume { get; set; } = 1;
+    public bool OutputSelectionSupported { get; set; } = true;
+}
+
+public sealed class AudioDeviceOption
+{
+    public string Id { get; set; } = "";
+    public string Label { get; set; } = "";
 }
