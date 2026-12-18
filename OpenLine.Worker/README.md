@@ -217,17 +217,23 @@ D1 `numbers` (`e164`, `label`, `is_default`) is the live list. Seed on first req
 
 ## Incoming calls (park then answer)
 
-PSTN inbound is **not** simulring. `POST /twilio/voice/incoming` inserts a `ringing` row, sends Web Push, and immediately returns TwiML that **parks** the caller on looping hold music. No Client is Dialed, and nobody being Voice-registered does **not** skip to voicemail — late-open browsers can still Answer from sync. Park does **not** use Conference, Enqueue, or a waiting room.
+PSTN inbound is **not** simulring. `POST /twilio/voice/incoming` inserts a `ringing` row, sends Web Push, and immediately returns TwiML that **parks** the caller while keeping the inbound PSTN leg ringing. No Client is Dialed, and nobody being Voice-registered does **not** skip to voicemail — late-open browsers can still Answer from sync.
+
+Twilio answers an inbound call as soon as TwiML produces audio (`<Play>`, `<Say>`, `<Pause>`) or a `<Dial>` without `answerOnBridge`. Hold music therefore cannot be the inbound park: the caller would show as connected while OpenLine is still offering Answer / Voicemail. Inbound park TwiML is a single `<Dial answerOnBridge="true">` of an empty Queue (never Enqueued) so Twilio waits until Dial timeout or a REST TwiML update:
 
 ```xml
-<Play loop="0">{holdMusicUrl}</Play>
+<Dial answerOnBridge="true" timeout="{ring_timeout_sec}" action="{origin}/twilio/voice/dial-complete?park=1" method="POST">
+  <Queue>openline-park</Queue>
+</Dial>
 ```
 
-Ring timeout is a `ctx.waitUntil` task (`scheduler.wait`, chunked at 30s so the isolate does not busy-spin). After `ring_timeout_sec`, if D1 is still `ringing`, the Worker claims `ringing` → `no-answer` and Twilio `calls(sid).update`s the parent with the same Say+Record TwiML as `mayRecordVoicemail` / `voicemailRecordTwiml`. If the row is already `in-progress`, `canceled`, or `voicemail`, the task does nothing.
+SignalWire inbound still parks on looping hold music (`<Play loop="0">`); cXML has no Client noun and Answer bridges through a Conference.
 
-`/twilio/voice/dial-complete` is the Dial `action` after **Answer** (the winner is Dialed as one Client) and leftover Gather/Dial statuses from older park TwiML. If the row is still `ringing` → Say+Record voicemail. If already claimed → empty TwiML (do not kill Alice or an in-progress Record). Caller hangup uses the existing status callback.
+Ring timeout is a `ctx.waitUntil` task (`scheduler.wait`, chunked at 30s so the isolate does not busy-spin). After `ring_timeout_sec`, if D1 is still `ringing`, the Worker claims `ringing` → `no-answer` and Twilio `calls(sid).update`s the parent with the same Say+Record TwiML as `mayRecordVoicemail` / `voicemailRecordTwiml`. If the row is already `in-progress`, `canceled`, or `voicemail`, the task does nothing. The park Dial `action` is a second path to the same voicemail TwiML when the empty Queue times out.
 
-**Answer** is the only Dial. `POST /api/calls/:sid/answer` with `X-OpenLine-Client` claims `ringing` → `in-progress` for that identity (0 rows → 409, **no** REST update). On success:
+`/twilio/voice/dial-complete` is the Dial `action` after **Answer** (the winner is Dialed as one Client), the inbound ringing park (`?park=1`), and leftover Gather/Dial statuses from older park TwiML. If the row is still `ringing` → Say+Record voicemail. If already claimed → empty TwiML (do not kill Alice or an in-progress Record). A park Dial completing after Answer must not Hangup the bridged call. Caller hangup uses the existing status callback.
+
+**Answer** is the only **Client** Dial. `POST /api/calls/:sid/answer` with `X-OpenLine-Client` claims `ringing` → `in-progress` for that identity (0 rows → 409, **no** REST update). On success:
 
 - **Twilio:** the Worker updates the parent Call with `<Dial>` of **that one** Client (`answerOnBridge`, `timeout=20`, `action=dial-complete`, Client `statusCallback`, `<Parameter name="parentCallSid"/>`). The browser arms auto-accept for the next Twilio incoming (or `accept()`s if it is already present).
 - **SignalWire:** cXML `<Dial>` has no Client noun, and Fabric SAT is not Verto. On SAT mint the Worker lists Fabric subscriber resources, matches `subscriber.email` to the SAT `reference` (not SAT `subscriber_id`, which may be the inner id), and stores that resource's `canonical_uri` on `clients.fabric_address`. If no resource matches, it `POST`s `/api/fabric/resources/subscribers`. Answer **checks** `fabric_address` before claiming (`409` if missing, caller stays parked). On success it REST-creates a call to that address whose Voice URL is `/signalwire/voice/join-device`, then redirects the PSTN parent into the same named `<Conference>`. The device-leg status callback is tagged `?parent=` so a 20s no-answer sends the parent to voicemail. **Merge gate:** live Space smoke that list-by-email stores a callable address, Answer rings that client, and a missed device hits Record.
@@ -257,7 +263,7 @@ Inbound transitions:
 | `bot` | `canceled` | **End call** while the assistant has the call, or the parent was canceled. |
 | `in-progress` | `completed` | Bridged call ended (winner's Client `completed`, Dial `completed`, parent status, or Alice hangup). Also if Answer Dial times out (device never `accept()`s) — Hangup parent, no voicemail. |
 
-Never: `in-progress` → voicemail / bot / canceled-by-sibling. Outbound Dial-complete does not take the inbound voicemail path. Client `statusCallbackEvent` stays `answered completed`; inbound child `canceled` / `no-answer` / `reject()` are ignored so Bob cannot end Alice's call. Park stays `<Play>` — the assistant does not use Conference.
+Never: `in-progress` → voicemail / bot / canceled-by-sibling. Outbound Dial-complete does not take the inbound voicemail path. Client `statusCallbackEvent` stays `answered completed`; inbound child `canceled` / `no-answer` / `reject()` are ignored so Bob cannot end Alice's call. Twilio inbound park is `<Dial answerOnBridge>` of an empty Queue (not `<Play>`, Conference, or Enqueue of the caller). The assistant does not use Conference.
 
 ## AI assistant (ConversationRelay)
 

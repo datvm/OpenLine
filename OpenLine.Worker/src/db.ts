@@ -955,7 +955,8 @@ export type CallTransitionExtras = {
  *   in-progress → completed     (bridged winner, or Answer Dial that never connected)
  *
  * `bot` is ConversationRelay on the parent Call (Twilio STT/TTS, text model).
- * Takeover is bot → in-progress, then Dial one Client. Park stays Play.
+ * Takeover is bot → in-progress, then Dial one Client. Twilio inbound park is
+ * Dial answerOnBridge of an empty Queue, not Play.
  */
 export async function transitionCall(
   db: D1Database,
