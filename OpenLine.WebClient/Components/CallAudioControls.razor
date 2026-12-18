@@ -1,0 +1,122 @@
+@inject AppState State
+@implements IDisposable
+
+<div class="banner-audio">
+    <label class="banner-audio-device">
+        <span>Microphone</span>
+        <select class="ol-select" aria-label="Microphone"
+                value="@State.Voice.Audio.InputId"
+                @onchange="OnInputDevice">
+            @foreach (var device in Inputs)
+            {
+                <option value="@device.Id">@device.Label</option>
+            }
+        </select>
+        <input type="range" min="0" max="100" step="1"
+               aria-label="Microphone volume"
+               value="@InputVolumePercent"
+               @oninput="OnInputVolume" />
+    </label>
+    <label class="banner-audio-device">
+        <span>Speaker</span>
+        <select class="ol-select" aria-label="Speaker"
+                value="@State.Voice.Audio.OutputId"
+                disabled="@(!State.Voice.Audio.OutputSelectionSupported)"
+                title="@(State.Voice.Audio.OutputSelectionSupported ? null : "This browser cannot switch speakers")"
+                @onchange="OnOutputDevice">
+            @foreach (var device in Outputs)
+            {
+                <option value="@device.Id">@device.Label</option>
+            }
+        </select>
+        <input type="range" min="0" max="100" step="1"
+               aria-label="Speaker volume"
+               value="@OutputVolumePercent"
+               @oninput="OnOutputVolume" />
+    </label>
+</div>
+
+@code {
+    private bool _loaded;
+    private double _inputVolume = 1;
+    private double _outputVolume = 1;
+
+    private IReadOnlyList<AudioDeviceOption> Inputs =>
+        State.Voice.Audio.Inputs.Count > 0
+            ? State.Voice.Audio.Inputs
+            : [new AudioDeviceOption { Id = "default", Label = "System default" }];
+
+    private IReadOnlyList<AudioDeviceOption> Outputs =>
+        State.Voice.Audio.Outputs.Count > 0
+            ? State.Voice.Audio.Outputs
+            : [new AudioDeviceOption { Id = "default", Label = "System default" }];
+
+    private int InputVolumePercent => (int)Math.Round(_inputVolume * 100);
+    private int OutputVolumePercent => (int)Math.Round(_outputVolume * 100);
+
+    protected override void OnInitialized()
+    {
+        State.Changed += OnChanged;
+        State.Voice.Changed += OnChanged;
+        SyncVolumesFromVoice();
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender || _loaded)
+            return;
+        _loaded = true;
+        await State.Voice.RefreshAudioDevicesAsync();
+        SyncVolumesFromVoice();
+        await InvokeAsync(StateHasChanged);
+    }
+
+    private void OnChanged()
+    {
+        SyncVolumesFromVoice();
+        _ = InvokeAsync(StateHasChanged);
+    }
+
+    private void SyncVolumesFromVoice()
+    {
+        _inputVolume = State.Voice.Audio.InputVolume;
+        _outputVolume = State.Voice.Audio.OutputVolume;
+    }
+
+    private Task OnInputDevice(ChangeEventArgs e) =>
+        State.Voice.SetAudioInputAsync(e.Value as string);
+
+    private Task OnOutputDevice(ChangeEventArgs e) =>
+        State.Voice.SetAudioOutputAsync(e.Value as string);
+
+    private Task OnInputVolume(ChangeEventArgs e)
+    {
+        _inputVolume = ParseVolume(e.Value);
+        return State.Voice.SetInputVolumeAsync(_inputVolume);
+    }
+
+    private Task OnOutputVolume(ChangeEventArgs e)
+    {
+        _outputVolume = ParseVolume(e.Value);
+        return State.Voice.SetOutputVolumeAsync(_outputVolume);
+    }
+
+    private static double ParseVolume(object? value)
+    {
+        if (value is null)
+            return 1;
+        if (!double.TryParse(
+                Convert.ToString(value, System.Globalization.CultureInfo.InvariantCulture),
+                System.Globalization.NumberStyles.Number,
+                System.Globalization.CultureInfo.InvariantCulture,
+                out var percent))
+            return 1;
+        return Math.Clamp(percent / 100d, 0, 1);
+    }
+
+    public void Dispose()
+    {
+        State.Changed -= OnChanged;
+        State.Voice.Changed -= OnChanged;
+    }
+}

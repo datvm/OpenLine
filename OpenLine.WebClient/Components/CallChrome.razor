@@ -55,7 +55,7 @@ else if (!string.IsNullOrEmpty(State.ActionNotice))
 }
 else if (State.ShowIncoming)
 {
-    <div class="banner banner-incoming" role="alert">
+    <div class="banner banner-incoming banner-with-audio" role="alert">
         <div>
             <div class="banner-kicker">Incoming call</div>
             <div class="banner-title">@Display.Phone(State.IncomingCallerDisplay)</div>
@@ -69,11 +69,12 @@ else if (State.ShowIncoming)
             <button type="button" class="ol-danger-btn" disabled="@State.IncomingActionBusy" @onclick="EndCallAsync">End call</button>
             <button type="button" class="os-secondary" disabled="@State.IncomingActionBusy" @onclick="VoicemailAsync">Voicemail</button>
         </div>
+        <CallAudioControls />
     </div>
 }
 else if (State.ShowConnecting || State.Voice.IsConnected || State.Voice.IsCalling)
 {
-    <div class="banner banner-incall" role="status">
+    <div class="banner banner-incall banner-with-audio" role="status">
         <div>
             <div class="banner-kicker">@(State.ShowConnecting ? "Connecting" : State.Voice.IsCalling ? "Calling" : "On a call")</div>
             <div class="banner-title">
@@ -93,6 +94,7 @@ else if (State.ShowConnecting || State.Voice.IsConnected || State.Voice.IsCallin
             }
             <button type="button" class="ol-danger-btn" @onclick="HangupAsync">Hang up</button>
         </div>
+        <CallAudioControls />
     </div>
 }
 else if (State.BotCall is { } bot)
