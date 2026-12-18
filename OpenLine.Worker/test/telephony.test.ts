@@ -22,7 +22,14 @@ import {
   twilioProvider,
   validateHmacSignature,
 } from "../src/telephony";
-import { handleIncomingVoice, parkCallerTwiml, ringingParkTwiml, voicemailTwimlXml, PARK_QUEUE_NAME } from "../src/twilio";
+import {
+  handleIncomingVoice,
+  parkCallerTwiml,
+  ringingParkTwiml,
+  voicemailTwimlXml,
+  PARK_DIAL_POLL_SEC,
+  PARK_QUEUE_NAME,
+} from "../src/twilio";
 import { createMemoryD1 } from "./d1";
 
 const ORIGIN = "https://openline.example";
@@ -113,6 +120,9 @@ describe("provider REST and XML", () => {
     expect(ring.headers.get("Content-Type")).toBe("text/xml; charset=utf-8");
     expect(await ring.text()).toBe(
       `<?xml version="1.0" encoding="UTF-8"?><Response><Dial answerOnBridge="true" timeout="25" action="${ORIGIN}/twilio/voice/dial-complete?park=1" method="POST"><Queue>${PARK_QUEUE_NAME}</Queue></Dial></Response>`,
+    );
+    expect(await (await ringingParkTwiml(ORIGIN, "/twilio", PARK_DIAL_POLL_SEC)).text()).toContain(
+      `timeout="${PARK_DIAL_POLL_SEC}"`,
     );
     expect(voicemailTwimlXml(ORIGIN, "Please leave a message after the tone.")).toContain(`${ORIGIN}/twilio/voice/recording`);
     expect(voicemailTwimlXml(ORIGIN, "Please leave a message after the tone.")).toContain(`${ORIGIN}/twilio/voice/voicemail-complete`);
