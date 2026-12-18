@@ -1,0 +1,12 @@
+# Published Blazor WASM for Cloudflare Pages.
+# GitHub Pages Git integration clones this SHA-256 repo; treating these as
+# text converts CRLF that `dotnet publish` hashed into SRI and fails integrity
+# (e.g. _framework/dotnet.*.js). Do not use Git LFS — clone would get pointers.
+
+* -text
+web/_framework/** binary
+web/_framework/** linguist-generated
+web/_framework/** -filter
+*.wasm binary
+*.wasm linguist-generated
+*.wasm -filter
