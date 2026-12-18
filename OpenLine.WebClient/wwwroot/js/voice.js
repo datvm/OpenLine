@@ -1,5 +1,5 @@
 // Voice audio stays in the browser. Never send MediaStream/PCM into WASM.
-// C# may only call: init, register, unregister, accept, armAutoAccept, disarmAutoAccept, ignore, hangup, mute, connect, destroy, microphoneStatus, requestMicrophone, startRingtone, stopRingtone, listAudioDevices, setAudioInput, setAudioOutput, setInputVolume, setOutputVolume.
+// C# may only call: init, register, unregister, accept, armAutoAccept, disarmAutoAccept, ignore, hangup, mute, connect, destroy, microphoneStatus, requestMicrophone, startRingtone, stopRingtone, listAudioDevices, setAudioInput, setAudioOutput, startLevelMeters, stopLevelMeters.
 // microphoneStatus re-queries the Permissions API and reports OnMicrophoneStatus when the grant changes.
 // Load exactly one SDK from token.provider (Twilio.Device or @signalwire/js).
 (function (global) {
@@ -7,8 +7,6 @@
   const SIGNALWIRE_SDK = "https://cdn.jsdelivr.net/npm/@signalwire/js@4.0.0-rc.5/+esm";
   const AUDIO_INPUT_KEY = "openline.audio.inputDeviceId";
   const AUDIO_OUTPUT_KEY = "openline.audio.outputDeviceId";
-  const AUDIO_INPUT_VOL_KEY = "openline.audio.inputVolume";
-  const AUDIO_OUTPUT_VOL_KEY = "openline.audio.outputVolume";
 
   const voice = {
     _provider: null,
@@ -24,37 +22,26 @@
     _micPermission: null,
     _inputId: "default",
     _outputId: "default",
-    _inputVolume: 1,
-    _outputVolume: 1,
     _lastDevices: [],
-    _processorsBound: false,
-    _inputProcessor: null,
-    _outputProcessor: null,
-    _inputGraph: null,
-    _outputGraph: null,
     _audioCtx: null,
-    _deviceWatch: false
+    _deviceWatch: false,
+    _deviceWatchAudio: false,
+    _levelActive: false,
+    _levelRaf: null,
+    _levelData: null,
+    _inputMeter: null,
+    _outputMeter: null,
+    _ringAnalyser: null,
+    _inputMonitorPromise: null
   };
-
-  function clampVolume(value) {
-    const n = Number(value);
-    if (!Number.isFinite(n)) return 1;
-    return Math.min(1, Math.max(0, n));
-  }
 
   function loadAudioPrefs() {
     try {
       voice._inputId = localStorage.getItem(AUDIO_INPUT_KEY) || "default";
       voice._outputId = localStorage.getItem(AUDIO_OUTPUT_KEY) || "default";
-      const inputVol = localStorage.getItem(AUDIO_INPUT_VOL_KEY);
-      const outputVol = localStorage.getItem(AUDIO_OUTPUT_VOL_KEY);
-      voice._inputVolume = inputVol == null ? 1 : clampVolume(inputVol);
-      voice._outputVolume = outputVol == null ? 1 : clampVolume(outputVol);
     } catch (_) {
       voice._inputId = "default";
       voice._outputId = "default";
-      voice._inputVolume = 1;
-      voice._outputVolume = 1;
     }
   }
 
@@ -62,8 +49,6 @@
     try {
       localStorage.setItem(AUDIO_INPUT_KEY, voice._inputId || "default");
       localStorage.setItem(AUDIO_OUTPUT_KEY, voice._outputId || "default");
-      localStorage.setItem(AUDIO_INPUT_VOL_KEY, String(voice._inputVolume));
-      localStorage.setItem(AUDIO_OUTPUT_VOL_KEY, String(voice._outputVolume));
     } catch (_) {
       /* private mode */
     }
@@ -82,32 +67,165 @@
     return voice._audioCtx;
   }
 
-  function createGainProcessor(kind) {
-    const graph = { source: null, gain: null, dest: null };
-    return {
-      async createProcessedStream(stream) {
-        const ctx = ensureAudioCtx();
-        if (!ctx) return stream;
-        if (ctx.state === "suspended") {
-          try { await ctx.resume(); } catch (_) { /* autoplay */ }
-        }
-        graph.source = ctx.createMediaStreamSource(stream);
-        graph.gain = ctx.createGain();
-        graph.gain.gain.value = kind === "input" ? voice._inputVolume : voice._outputVolume;
-        graph.dest = ctx.createMediaStreamDestination();
-        graph.source.connect(graph.gain);
-        graph.gain.connect(graph.dest);
-        if (kind === "input") voice._inputGraph = graph;
-        else voice._outputGraph = graph;
-        return graph.dest.stream;
-      },
-      async destroyProcessedStream() {
-        try { graph.source?.disconnect(); } catch (_) { /* ignore */ }
-        try { graph.gain?.disconnect(); } catch (_) { /* ignore */ }
-        try { graph.dest?.disconnect(); } catch (_) { /* ignore */ }
-        graph.source = graph.gain = graph.dest = null;
+  function callMediaStream(call, names) {
+    if (!call) return null;
+    for (const name of names) {
+      try {
+        const value = typeof call[name] === "function" ? call[name]() : call[name];
+        if (value) return value;
+      } catch (_) {
+        /* SDK method may throw before media is ready */
       }
-    };
+    }
+    return null;
+  }
+
+  function disconnectMeter(meter) {
+    if (!meter) return;
+    try { meter.source?.disconnect(); } catch (_) { /* ignore */ }
+    if (meter.owned && meter.stream) {
+      meter.stream.getTracks().forEach((track) => {
+        try { track.stop(); } catch (_) { /* ignore */ }
+      });
+    }
+  }
+
+  function attachStreamMeter(prev, stream, owned) {
+    if (prev && prev.analyser && prev.stream && stream && prev.stream.id === stream.id) return prev;
+    disconnectMeter(prev);
+    const ctx = ensureAudioCtx();
+    if (!ctx || !stream) return null;
+    if (ctx.state === "suspended") {
+      ctx.resume().catch(() => { });
+    }
+    try {
+      const source = ctx.createMediaStreamSource(stream);
+      const analyser = ctx.createAnalyser();
+      analyser.fftSize = 256;
+      analyser.smoothingTimeConstant = 0.45;
+      source.connect(analyser);
+      return { source, analyser, stream, owned: !!owned };
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function levelFromAnalyser(analyser) {
+    if (!analyser) return 0;
+    const len = analyser.fftSize;
+    if (!voice._levelData || voice._levelData.length < len) {
+      voice._levelData = new Uint8Array(len);
+    }
+    analyser.getByteTimeDomainData(voice._levelData);
+    let sum = 0;
+    for (let i = 0; i < len; i += 1) {
+      const sample = (voice._levelData[i] - 128) / 128;
+      sum += sample * sample;
+    }
+    const rms = Math.sqrt(sum / len);
+    return Math.min(1, Math.pow(rms * 6.5, 0.65));
+  }
+
+  function setMeterEl(kind, level) {
+    const value = Number.isFinite(level) ? Math.max(0, Math.min(1, level)) : 0;
+    document.querySelectorAll(`[data-openline-level="${kind}"]`).forEach((el) => {
+      el.style.setProperty("--level", value.toFixed(3));
+      el.setAttribute("aria-valuenow", String(Math.round(value * 100)));
+    });
+  }
+
+  function callInvitePending() {
+    const call = voice._call;
+    if (!call) return true;
+    const status = typeof call.status === "function" ? call.status() : call.status;
+    const value = String(status || "pending").toLowerCase();
+    return value === "pending" || value === "ringing" || value === "created" || value === "";
+  }
+
+  function releaseOwnedInputMeter() {
+    if (voice._inputMeter && voice._inputMeter.owned) {
+      disconnectMeter(voice._inputMeter);
+      voice._inputMeter = null;
+    }
+  }
+
+  async function ensureInputMonitor() {
+    const live = callMediaStream(voice._call, ["getLocalStream", "localStream"]);
+    if (live) {
+      voice._inputMeter = attachStreamMeter(voice._inputMeter, live, false);
+      return;
+    }
+    if (!callInvitePending()) return;
+    if (voice._inputMeter?.owned && voice._inputMeter.stream?.active) return;
+    if (!navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== "function") return;
+    const granted = await microphoneStatus();
+    if (granted !== "granted") return;
+    if (voice._inputMonitorPromise) {
+      await voice._inputMonitorPromise;
+      return;
+    }
+    voice._inputMonitorPromise = navigator.mediaDevices
+      .getUserMedia({ audio: inputTrackConstraints(), video: false })
+      .then((stream) => {
+        const taken = callMediaStream(voice._call, ["getLocalStream", "localStream"]);
+        if (taken || !voice._levelActive || !callInvitePending()) {
+          stream.getTracks().forEach((track) => track.stop());
+          if (taken) voice._inputMeter = attachStreamMeter(voice._inputMeter, taken, false);
+          return;
+        }
+        voice._inputMeter = attachStreamMeter(voice._inputMeter, stream, true);
+      })
+      .catch(() => { })
+      .finally(() => {
+        voice._inputMonitorPromise = null;
+      });
+    await voice._inputMonitorPromise;
+  }
+
+  function refreshMeterSources() {
+    const live = callMediaStream(voice._call, ["getLocalStream", "localStream"]);
+    if (live) {
+      voice._inputMeter = attachStreamMeter(voice._inputMeter, live, false);
+    }
+    const remote =
+      callMediaStream(voice._call, ["getRemoteStream", "remoteStream"])
+      || remoteAudio().srcObject;
+    if (remote) {
+      voice._outputMeter = attachStreamMeter(voice._outputMeter, remote, false);
+    }
+  }
+
+  function paintLevels() {
+    if (!voice._levelActive) return;
+    refreshMeterSources();
+    setMeterEl("input", levelFromAnalyser(voice._inputMeter?.analyser));
+    setMeterEl(
+      "output",
+      Math.max(levelFromAnalyser(voice._outputMeter?.analyser), levelFromAnalyser(voice._ringAnalyser))
+    );
+    voice._levelRaf = requestAnimationFrame(paintLevels);
+  }
+
+  async function startLevelMeters() {
+    voice._levelActive = true;
+    if (!voice._levelRaf) {
+      voice._levelRaf = requestAnimationFrame(paintLevels);
+    }
+    await ensureInputMonitor();
+  }
+
+  function stopLevelMeters() {
+    voice._levelActive = false;
+    if (voice._levelRaf) {
+      cancelAnimationFrame(voice._levelRaf);
+      voice._levelRaf = null;
+    }
+    disconnectMeter(voice._inputMeter);
+    disconnectMeter(voice._outputMeter);
+    voice._inputMeter = null;
+    voice._outputMeter = null;
+    setMeterEl("input", 0);
+    setMeterEl("output", 0);
   }
 
   function mapDevices(devices, kind, fallback) {
@@ -159,8 +277,6 @@
       outputs,
       inputId: voice._inputId || "default",
       outputId: voice._outputId || "default",
-      inputVolume: voice._inputVolume,
-      outputVolume: voice._outputVolume,
       outputSelectionSupported: outputSelectionSupported()
     };
   }
@@ -179,16 +295,14 @@
   }
 
   function applyOutputElements() {
-    const processed = !!voice._processorsBound;
-    const volume = processed ? 1 : voice._outputVolume;
     const sink = !voice._outputId || voice._outputId === "default" ? "default" : voice._outputId;
     const audio = remoteAudio();
-    audio.volume = volume;
+    audio.volume = 1;
     if (typeof audio.setSinkId === "function") {
       audio.setSinkId(sink).catch(() => { });
     }
     document.querySelectorAll("audio").forEach((el) => {
-      el.volume = volume;
+      el.volume = 1;
       if (el !== audio && typeof el.setSinkId === "function") {
         el.setSinkId(sink).catch(() => { });
       }
@@ -207,22 +321,11 @@
       applyOutputElements();
       return;
     }
-    if (!voice._processorsBound) {
-      voice._inputProcessor = createGainProcessor("input");
-      voice._outputProcessor = createGainProcessor("output");
-      try {
-        await audio.addProcessor(voice._inputProcessor, false);
-        await audio.addProcessor(voice._outputProcessor, true);
-        voice._processorsBound = true;
-      } catch (err) {
-        console.warn("OpenLine audio processors", err);
-        voice._processorsBound = false;
-      }
-      if (typeof audio.on === "function") {
-        audio.on("deviceChange", () => {
-          void snapshot().then((state) => invoke("OnAudioDevices", state));
-        });
-      }
+    if (typeof audio.on === "function" && !voice._deviceWatchAudio) {
+      voice._deviceWatchAudio = true;
+      audio.on("deviceChange", () => {
+        void snapshot().then((state) => invoke("OnAudioDevices", state));
+      });
     }
     if (audio.isOutputSelectionSupported !== false) {
       const outputId = voice._outputId || "default";
@@ -243,6 +346,7 @@
   }
 
   async function prepareCallAudio() {
+    releaseOwnedInputMeter();
     await applyTwilioOutput();
     await applyTwilioInput();
   }
@@ -255,6 +359,10 @@
     voice._inputId = id || "default";
     persistAudioPrefs();
     if (voice._call) await applyTwilioInput();
+    if (voice._levelActive && callInvitePending()) {
+      releaseOwnedInputMeter();
+      await ensureInputMonitor();
+    }
     return snapshot();
   }
 
@@ -262,25 +370,6 @@
     voice._outputId = id || "default";
     persistAudioPrefs();
     await applyTwilioOutput();
-    return snapshot();
-  }
-
-  async function setInputVolume(value) {
-    voice._inputVolume = clampVolume(value);
-    persistAudioPrefs();
-    if (voice._inputGraph && voice._inputGraph.gain) {
-      voice._inputGraph.gain.gain.value = voice._inputVolume;
-    }
-    return snapshot();
-  }
-
-  async function setOutputVolume(value) {
-    voice._outputVolume = clampVolume(value);
-    persistAudioPrefs();
-    if (voice._outputGraph && voice._outputGraph.gain) {
-      voice._outputGraph.gain.gain.value = voice._outputVolume;
-    }
-    applyOutputElements();
     return snapshot();
   }
 
@@ -353,6 +442,9 @@
     const apply = (stream) => {
       if (stream) audio.srcObject = stream;
       applyOutputElements();
+      if (voice._levelActive && stream) {
+        voice._outputMeter = attachStreamMeter(voice._outputMeter, stream, false);
+      }
     };
     if (call.remoteStream$ && typeof call.remoteStream$.subscribe === "function") {
       call.remoteStream$.subscribe(apply);
@@ -710,11 +802,8 @@
     voice._registering = null;
     voice._swIncoming = null;
     voice._provider = null;
-    voice._processorsBound = false;
-    voice._inputProcessor = null;
-    voice._outputProcessor = null;
-    voice._inputGraph = null;
-    voice._outputGraph = null;
+    voice._deviceWatchAudio = false;
+    stopLevelMeters();
     if (voice._audioCtx) {
       try { await voice._audioCtx.close(); } catch (_) { /* ignore */ }
       voice._audioCtx = null;
@@ -786,6 +875,7 @@
       } catch (_) { /* ignore */ }
       voice._ringCtx = null;
     }
+    voice._ringAnalyser = null;
   }
 
   function startRingtone() {
@@ -801,8 +891,13 @@
       if (!voice._ringCtx) return;
       if (ctx.state === "suspended") ctx.resume().catch(() => { });
       const gain = ctx.createGain();
-      gain.gain.value = 0.08 * voice._outputVolume;
-      gain.connect(ctx.destination);
+      gain.gain.value = 0.08;
+      const analyser = ctx.createAnalyser();
+      analyser.fftSize = 256;
+      analyser.smoothingTimeConstant = 0.45;
+      gain.connect(analyser);
+      analyser.connect(ctx.destination);
+      voice._ringAnalyser = analyser;
       const oscs = [440, 480].map((freq) => {
         const osc = ctx.createOscillator();
         osc.type = "sine";
@@ -837,7 +932,7 @@
     listAudioDevices,
     setAudioInput,
     setAudioOutput,
-    setInputVolume,
-    setOutputVolume
+    startLevelMeters,
+    stopLevelMeters
   };
 })(window);

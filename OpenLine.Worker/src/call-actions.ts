@@ -315,6 +315,9 @@ export async function handCallToBot(
   if (!botTwiml) {
     return { status: 501, body: { error: "The assistant is not available on this telephony provider." } };
   }
+  if (!String(env.GEMINI_API_KEY ?? "").trim()) {
+    return { status: 501, body: { error: "The assistant is not configured." } };
+  }
 
   const now = nowIso();
   const claimed = await claimBotCall(env.DB, call.twilio_call_sid, actor.user_email, actor.identity, now);

@@ -109,16 +109,28 @@ public sealed class VoiceClient : IAsyncDisposable
         Notify();
     }
 
-    public Task SetInputVolumeAsync(double volume)
+    public async Task StartAudioMetersAsync()
     {
-        Audio.InputVolume = Math.Clamp(volume, 0, 1);
-        return _js.InvokeVoidAsync("openLineVoice.setInputVolume", Audio.InputVolume).AsTask();
+        try
+        {
+            await _js.InvokeVoidAsync("openLineVoice.startLevelMeters");
+        }
+        catch
+        {
+            // AudioContext / getUserMedia may wait for a gesture.
+        }
     }
 
-    public Task SetOutputVolumeAsync(double volume)
+    public async Task StopAudioMetersAsync()
     {
-        Audio.OutputVolume = Math.Clamp(volume, 0, 1);
-        return _js.InvokeVoidAsync("openLineVoice.setOutputVolume", Audio.OutputVolume).AsTask();
+        try
+        {
+            await _js.InvokeVoidAsync("openLineVoice.stopLevelMeters");
+        }
+        catch
+        {
+            // JS may already be gone.
+        }
     }
 
     [JSInvokable]
@@ -136,8 +148,6 @@ public sealed class VoiceClient : IAsyncDisposable
         Audio = state;
         Audio.Inputs ??= [];
         Audio.Outputs ??= [];
-        Audio.InputVolume = Math.Clamp(Audio.InputVolume, 0, 1);
-        Audio.OutputVolume = Math.Clamp(Audio.OutputVolume, 0, 1);
         if (string.IsNullOrWhiteSpace(Audio.InputId))
             Audio.InputId = "default";
         if (string.IsNullOrWhiteSpace(Audio.OutputId))
@@ -327,8 +337,6 @@ public sealed class AudioDevicesState
     public List<AudioDeviceOption> Outputs { get; set; } = [];
     public string InputId { get; set; } = "default";
     public string OutputId { get; set; } = "default";
-    public double InputVolume { get; set; } = 1;
-    public double OutputVolume { get; set; } = 1;
     public bool OutputSelectionSupported { get; set; } = true;
 }
 

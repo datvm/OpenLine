@@ -229,6 +229,34 @@ describe("household owner role", () => {
   });
 });
 
+describe("assistantAvailable on /api/me", () => {
+  it("is true only when Gemini is configured and the provider is Twilio", async () => {
+    const none = await worker.fetch(jsonRequest("/api/me", "GET"), bareEnv(createMemoryD1()), ada);
+    expect(await none.json()).toMatchObject({ assistantAvailable: false });
+
+    const withKey = await worker.fetch(
+      jsonRequest("/api/me", "GET"),
+      envWithWranglerSecrets(createMemoryD1()),
+      ada,
+    );
+    expect(await withKey.json()).toMatchObject({ assistantAvailable: true });
+
+    const signalwire = await worker.fetch(
+      jsonRequest("/api/me", "GET"),
+      envWithWranglerSecrets(createMemoryD1(), { TELEPHONY_PROVIDER: "signalwire" }),
+      ada,
+    );
+    expect(await signalwire.json()).toMatchObject({ assistantAvailable: false });
+
+    const db = createMemoryD1();
+    const env = bareEnv(db);
+    await signIn(env, ada);
+    await worker.fetch(jsonRequest("/api/operator", "PUT", { geminiApiKey: "d1-gemini" }), env, ada);
+    const afterSave = await worker.fetch(jsonRequest("/api/me", "GET"), env, ada);
+    expect(await afterSave.json()).toMatchObject({ assistantAvailable: true });
+  });
+});
+
 describe("operator config API", () => {
   it("is owner-only and never returns secret values", async () => {
     const env = envWithWranglerSecrets(createMemoryD1());

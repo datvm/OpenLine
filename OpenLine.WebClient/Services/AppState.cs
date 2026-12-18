@@ -55,7 +55,11 @@ public sealed class AppState : IAsyncDisposable
     public string? SelectedFrom { get; private set; }
     public string Provider =>
         string.IsNullOrWhiteSpace(Me?.Provider) ? "twilio" : Me.Provider.Trim().ToLowerInvariant();
-    public bool AssistantAvailable => Provider != "signalwire";
+    public bool AssistantAvailable =>
+        Me?.AssistantAvailable == true
+        || (Operator is not null
+            && Provider != "signalwire"
+            && Operator.Flag("geminiApiKeySet"));
     public bool Ready { get; private set; }
 
     /// <summary>
@@ -408,6 +412,12 @@ public sealed class AppState : IAsyncDisposable
         Notify();
         try
         {
+            if (!AssistantAvailable)
+            {
+                ActionError = "The assistant is not configured.";
+                return;
+            }
+
             var sid = RingingCall?.TwilioCallSid ?? IncomingParentSid();
             if (string.IsNullOrEmpty(sid))
             {
@@ -971,8 +981,18 @@ public sealed class AppState : IAsyncDisposable
         }
 
         Operator = saved;
-        if (Me is not null && !string.IsNullOrWhiteSpace(saved.TelephonyProvider))
-            Me = Me with { Provider = saved.TelephonyProvider };
+        if (Me is not null)
+        {
+            var provider = string.IsNullOrWhiteSpace(saved.TelephonyProvider)
+                ? Me.Provider
+                : saved.TelephonyProvider;
+            Me = Me with
+            {
+                Provider = provider,
+                AssistantAvailable = !string.Equals(provider, "signalwire", StringComparison.OrdinalIgnoreCase)
+                    && saved.Flag("geminiApiKeySet")
+            };
+        }
         Notify();
         return saved;
     }
