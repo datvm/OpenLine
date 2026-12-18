@@ -1,0 +1,11 @@
+# Blazor WebAssembly runtime is SRI-hashed. If `_framework` files are ever
+# committed (publish output / cf-pages), Git must not convert line endings or
+# store Git LFS pointers — Cloudflare Pages clones of this SHA-256 repo would
+# fail integrity for files such as `_framework/dotnet.*.js`.
+
+**/_framework/** binary
+**/_framework/** linguist-generated
+**/_framework/** -filter
+*.wasm binary
+*.wasm linguist-generated
+*.wasm -filter
