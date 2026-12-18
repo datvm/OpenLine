@@ -16,6 +16,8 @@ public sealed class AppState : IAsyncDisposable
     private readonly Dictionary<string, VoicemailDto> _voicemails = new(StringComparer.Ordinal);
     private readonly HashSet<string> _readInFlight = new(StringComparer.Ordinal);
     private readonly Dictionary<string, DateTimeOffset> _readBackoffUntil = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _incomingClosedSids = new(StringComparer.Ordinal);
+    private bool _incomingDismissed;
 
     private bool _started;
     private bool _bootstrapped;
@@ -35,7 +37,7 @@ public sealed class AppState : IAsyncDisposable
         _js = js;
 
         _api.StatusChanged += Notify;
-        Voice.Changed += Notify;
+        Voice.Changed += OnVoiceChanged;
     }
 
     public VoiceClient Voice { get; }
@@ -123,6 +125,8 @@ public sealed class AppState : IAsyncDisposable
             if (!string.IsNullOrEmpty(Voice.LastError))
                 return false;
             if (PlacedByThisClient(IncomingSyncedCall()) || PlacedByThisClient(RingingCall))
+                return false;
+            if (_incomingDismissed || IsIncomingClosed(IncomingParentSid()))
                 return false;
             if (IsEndedOrVoicemail(IncomingSyncedCall()?.Status) || IsEndedOrVoicemail(RingingCall?.Status))
                 return false;
@@ -310,6 +314,7 @@ public sealed class AppState : IAsyncDisposable
             VoiceNeedsGesture = false;
             await PutVoiceActiveAsync(true);
             BindVoicePresenceWatch();
+            ApplyMicrophoneStatus(await Voice.GetMicrophoneStatusAsync(), promptIfMissing: false);
             Notify();
         }
         catch (Exception ex)
@@ -343,7 +348,7 @@ public sealed class AppState : IAsyncDisposable
             if (result.Conflict)
             {
                 await Voice.DisarmAutoAcceptAsync();
-                await IgnoreIncomingQuietlyAsync();
+                await DismissIncomingAsync(sid, result.ConflictInfo?.Status ?? result.Call?.Status);
                 Notify();
                 return;
             }
@@ -381,7 +386,7 @@ public sealed class AppState : IAsyncDisposable
             ApplyCallAction(result);
             if (result.Conflict)
             {
-                await IgnoreIncomingQuietlyAsync();
+                await DismissIncomingAsync(sid, result.ConflictInfo?.Status ?? result.Call?.Status);
                 Notify();
                 return;
             }
@@ -394,7 +399,7 @@ public sealed class AppState : IAsyncDisposable
             }
 
             ActionNotice = "The assistant is answering.";
-            await IgnoreIncomingQuietlyAsync();
+            await DismissIncomingAsync(sid, result.Call?.Status ?? "bot");
             await RefreshBotTranscriptAsync();
             Notify();
         }
@@ -505,7 +510,7 @@ public sealed class AppState : IAsyncDisposable
             ApplyCallAction(result);
             if (result.Conflict)
             {
-                await IgnoreIncomingQuietlyAsync();
+                await DismissIncomingAsync(sid, result.ConflictInfo?.Status ?? result.Call?.Status);
                 Notify();
                 return;
             }
@@ -517,7 +522,7 @@ public sealed class AppState : IAsyncDisposable
                 return;
             }
 
-            await IgnoreIncomingQuietlyAsync();
+            await DismissIncomingAsync(sid, result.Call?.Status ?? "canceled");
             Notify();
         }
         catch (Exception ex)
@@ -545,7 +550,7 @@ public sealed class AppState : IAsyncDisposable
             ApplyCallAction(result);
             if (result.Conflict)
             {
-                await IgnoreIncomingQuietlyAsync();
+                await DismissIncomingAsync(sid, result.ConflictInfo?.Status ?? result.Call?.Status);
                 Notify();
                 return;
             }
@@ -558,7 +563,7 @@ public sealed class AppState : IAsyncDisposable
             }
 
             ActionNotice = "Sent to voicemail.";
-            await IgnoreIncomingQuietlyAsync();
+            await DismissIncomingAsync(sid, result.Call?.Status ?? "voicemail");
             Notify();
         }
         catch (Exception ex)
@@ -583,29 +588,23 @@ public sealed class AppState : IAsyncDisposable
 
     public Task SetMutedAsync(bool muted) => Voice.MuteAsync(muted);
 
-    public async Task RefreshMicrophonePromptAsync()
+    public async Task RefreshMicrophonePromptAsync(bool promptIfMissing = true)
     {
         var status = await Voice.GetMicrophoneStatusAsync();
-        MicrophoneStatus = status;
-        if (string.Equals(status, "granted", StringComparison.OrdinalIgnoreCase))
+        ApplyMicrophoneStatus(status, promptIfMissing);
+        if (string.Equals(status, "granted", StringComparison.OrdinalIgnoreCase)
+            && Voice.IsInitialized
+            && !Voice.IsRegistered)
         {
-            ShowMicSetup = false;
-            if (Voice.IsInitialized && !Voice.IsRegistered)
+            try
             {
-                try
-                {
-                    await EnsureVoiceRegisteredAsync();
-                }
-                catch
-                {
-                    VoiceNeedsGesture = true;
-                }
+                await EnsureVoiceRegisteredAsync();
             }
-            Notify();
-            return;
+            catch
+            {
+                VoiceNeedsGesture = true;
+            }
         }
-
-        ShowMicSetup = true;
         Notify();
     }
 
@@ -614,11 +613,12 @@ public sealed class AppState : IAsyncDisposable
         ActionError = null;
         try
         {
-            await Voice.RequestMicrophoneAsync();
-            MicrophoneStatus = "granted";
-            ShowMicSetup = false;
+            var status = await Voice.RequestMicrophoneAsync();
+            status = await Voice.GetMicrophoneStatusAsync();
+            ApplyMicrophoneStatus(status, promptIfMissing: true);
             Notify();
-            await EnsureVoiceRegisteredAsync();
+            if (string.Equals(status, "granted", StringComparison.OrdinalIgnoreCase))
+                await EnsureVoiceRegisteredAsync();
         }
         catch (Exception ex)
         {
@@ -642,7 +642,11 @@ public sealed class AppState : IAsyncDisposable
         Voice.ClearError();
         ActionError = null;
         ActionNotice = null;
-        await IgnoreIncomingQuietlyAsync();
+        var call = IncomingSyncedCall() ?? RingingCall;
+        if (call is not null && (IsEndedOrVoicemail(call.Status) || IsHandledAway(call)))
+            await DismissIncomingAsync(call.TwilioCallSid, call.Status);
+        else
+            await IgnoreIncomingQuietlyAsync();
         try
         {
             await Voice.StopRingtoneAsync();
@@ -1133,6 +1137,8 @@ public sealed class AppState : IAsyncDisposable
                 }
 
                 await PollSyncAsync(ct);
+                if (ShowMicSetup)
+                    await RefreshMicrophonePromptAsync();
             }
         }
         catch (OperationCanceledException)
@@ -1235,6 +1241,8 @@ public sealed class AppState : IAsyncDisposable
             if (Voice.IsInitialized && !VoiceNeedsGesture)
                 await EnsureVoiceRegisteredAsync();
 
+            await RefreshMicrophonePromptAsync(promptIfMissing: false);
+
             if (!_bootstrapped)
                 await TryBootstrapAsync(_cts.Token);
             else
@@ -1303,7 +1311,20 @@ public sealed class AppState : IAsyncDisposable
         {
             if (!string.IsNullOrEmpty(voicemail.Id))
                 _voicemails[voicemail.Id] = voicemail;
+            DismissIncomingForVoicemail(voicemail);
         }
+    }
+
+    private void DismissIncomingForVoicemail(VoicemailDto voicemail)
+    {
+        if (string.IsNullOrEmpty(voicemail.CallId))
+            return;
+        var incoming = IncomingSyncedCall() ?? RingingCall;
+        if (incoming is null || !string.Equals(incoming.Id, voicemail.CallId, StringComparison.Ordinal))
+            return;
+        MarkLocalCallStatus(incoming.TwilioCallSid, "voicemail");
+        if (Voice.IsIncoming && !IncomingStillClaimable())
+            _ = IgnoreIncomingQuietlyAsync();
     }
 
     private async Task<string> DeviceLabelAsync()
@@ -1335,7 +1356,94 @@ public sealed class AppState : IAsyncDisposable
         || string.Equals(status, "completed", StringComparison.OrdinalIgnoreCase)
         || string.Equals(status, "canceled", StringComparison.OrdinalIgnoreCase)
         || string.Equals(status, "cancelled", StringComparison.OrdinalIgnoreCase)
-        || string.Equals(status, "no-answer", StringComparison.OrdinalIgnoreCase);
+        || string.Equals(status, "no-answer", StringComparison.OrdinalIgnoreCase)
+        || string.Equals(status, "busy", StringComparison.OrdinalIgnoreCase)
+        || string.Equals(status, "failed", StringComparison.OrdinalIgnoreCase);
+
+    private bool IsHandledAway(CallDto? call)
+    {
+        if (call is null)
+            return false;
+        if (string.Equals(call.Status, "bot", StringComparison.OrdinalIgnoreCase))
+            return true;
+        if (string.Equals(call.Status, "in-progress", StringComparison.OrdinalIgnoreCase)
+            && !string.IsNullOrEmpty(call.AnsweredByIdentity)
+            && !string.Equals(call.AnsweredByIdentity, ClientIdentity, StringComparison.Ordinal))
+            return true;
+        return false;
+    }
+
+    private bool IsIncomingClosed(string? sid) =>
+        !string.IsNullOrEmpty(sid) && _incomingClosedSids.Contains(sid);
+
+    private void CloseIncoming(string? sid)
+    {
+        _incomingDismissed = true;
+        if (!string.IsNullOrEmpty(sid))
+            _incomingClosedSids.Add(sid);
+    }
+
+    private void ApplyMicrophoneStatus(string status, bool promptIfMissing)
+    {
+        MicrophoneStatus = status;
+        if (string.Equals(status, "granted", StringComparison.OrdinalIgnoreCase))
+            ShowMicSetup = false;
+        else if (promptIfMissing)
+            ShowMicSetup = true;
+    }
+
+    private void MarkLocalCallStatus(string? sid, string status)
+    {
+        CloseIncoming(sid);
+        if (string.IsNullOrEmpty(sid))
+            return;
+
+        var match = _calls.Values.FirstOrDefault(c =>
+            string.Equals(c.TwilioCallSid, sid, StringComparison.Ordinal));
+        if (match is null || string.IsNullOrEmpty(match.Id))
+            return;
+        if (string.Equals(match.Status, status, StringComparison.OrdinalIgnoreCase))
+            return;
+
+        _calls[match.Id] = match with
+        {
+            Status = status,
+            UpdatedAt = DateTimeOffset.UtcNow
+        };
+    }
+
+    private async Task DismissIncomingAsync(string? sid, string? status)
+    {
+        var next = string.IsNullOrWhiteSpace(status)
+            ? "canceled"
+            : status.Trim();
+        MarkLocalCallStatus(sid, next);
+        await IgnoreIncomingQuietlyAsync();
+        try
+        {
+            await Voice.StopRingtoneAsync();
+        }
+        catch
+        {
+            // ignore
+        }
+    }
+
+    private void OnVoiceChanged()
+    {
+        if (Voice.IsIncoming && !IsIncomingClosed(IncomingParentSid()))
+            _incomingDismissed = false;
+
+        if (ShowMicSetup
+            && string.Equals(Voice.MicrophonePermission, "granted", StringComparison.OrdinalIgnoreCase))
+        {
+            ShowMicSetup = false;
+            MicrophoneStatus = "granted";
+        }
+
+        DropIncomingIfHandled();
+        Notify();
+    }
 
     private static bool IsNewer(DateTimeOffset? incoming, DateTimeOffset? existing) =>
         incoming is { } next && existing is { } prev && next > prev;
@@ -1351,11 +1459,14 @@ public sealed class AppState : IAsyncDisposable
 
     private bool IncomingStillClaimable()
     {
+        if (_incomingDismissed || IsIncomingClosed(IncomingParentSid()))
+            return false;
+
         var call = IncomingSyncedCall();
         if (call is null)
             return Voice.IsIncoming;
 
-        if (IsEndedOrVoicemail(call.Status))
+        if (IsEndedOrVoicemail(call.Status) || IsHandledAway(call))
             return false;
 
         if (IsRingingStatus(call.Status))
@@ -1450,10 +1561,13 @@ public sealed class AppState : IAsyncDisposable
 
     private void DropIncomingIfHandled()
     {
+        var call = IncomingSyncedCall() ?? RingingCall;
+        if (call is not null && (IsEndedOrVoicemail(call.Status) || IsHandledAway(call)))
+            CloseIncoming(call.TwilioCallSid);
+
         if (!Voice.IsIncoming || IncomingStillClaimable())
             return;
 
-        var call = IncomingSyncedCall();
         if (call is not null
             && !string.Equals(call.AnsweredByIdentity, ClientIdentity, StringComparison.Ordinal))
         {
@@ -1461,6 +1575,7 @@ public sealed class AppState : IAsyncDisposable
         }
 
         _ = IgnoreIncomingQuietlyAsync();
+        _ = Voice.StopRingtoneAsync();
     }
 
     private async Task IgnoreIncomingQuietlyAsync()
@@ -1598,7 +1713,7 @@ public sealed class AppState : IAsyncDisposable
     {
         _visibility.Changed -= OnVisibilityChanged;
         _api.StatusChanged -= Notify;
-        Voice.Changed -= Notify;
+        Voice.Changed -= OnVoiceChanged;
         try
         {
             if (!string.IsNullOrEmpty(ClientId))
