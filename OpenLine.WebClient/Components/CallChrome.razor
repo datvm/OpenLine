@@ -61,23 +61,23 @@ else if (State.ShowIncoming)
             <div class="banner-title">@Display.Phone(State.IncomingCallerDisplay)</div>
         </div>
         <div class="banner-actions">
-            <button type="button" class="ol-solid" @onclick="AnswerAsync">Answer</button>
+            <button type="button" class="ol-solid" disabled="@State.IncomingActionBusy" @onclick="AnswerAsync">Answer</button>
             @if (State.AssistantAvailable)
             {
-                <button type="button" class="os-secondary" @onclick="AssistantAsync">Assistant</button>
+                <button type="button" class="os-secondary" disabled="@State.IncomingActionBusy" @onclick="AssistantAsync">Assistant</button>
             }
-            <button type="button" class="ol-danger-btn" @onclick="EndCallAsync">End call</button>
-            <button type="button" class="os-secondary" @onclick="VoicemailAsync">Voicemail</button>
+            <button type="button" class="ol-danger-btn" disabled="@State.IncomingActionBusy" @onclick="EndCallAsync">End call</button>
+            <button type="button" class="os-secondary" disabled="@State.IncomingActionBusy" @onclick="VoicemailAsync">Voicemail</button>
         </div>
     </div>
 }
-else if (State.Voice.IsConnected || State.Voice.IsCalling)
+else if (State.ShowConnecting || State.Voice.IsConnected || State.Voice.IsCalling)
 {
     <div class="banner banner-incall" role="status">
         <div>
-            <div class="banner-kicker">@(State.Voice.IsCalling ? "Calling" : "On a call")</div>
+            <div class="banner-kicker">@(State.ShowConnecting ? "Connecting" : State.Voice.IsCalling ? "Calling" : "On a call")</div>
             <div class="banner-title">
-                @Display.Phone(State.Voice.Peer)
+                @Display.Phone(State.ShowConnecting ? State.IncomingCallerDisplay : State.Voice.Peer)
                 @if (State.Voice.IsConnected && State.Voice.ConnectedAt is { } start)
                 {
                     <span class="timer">@Display.Elapsed(start)</span>
@@ -118,8 +118,8 @@ else if (State.BotCall is { } bot)
             }
         </div>
         <div class="banner-actions">
-            <button type="button" class="ol-solid" @onclick="TakeOverAsync">Take over</button>
-            <button type="button" class="ol-danger-btn" @onclick="EndBotAsync">End call</button>
+            <button type="button" class="ol-solid" disabled="@State.IncomingActionBusy" @onclick="TakeOverAsync">Take over</button>
+            <button type="button" class="ol-danger-btn" disabled="@State.IncomingActionBusy" @onclick="EndBotAsync">End call</button>
         </div>
     </div>
 }
@@ -155,11 +155,7 @@ else if (State.RemoteActiveCall is { } remote)
 
     private Task DismissAsync() => State.DismissCallChromeAsync();
 
-    private async Task AnswerAsync()
-    {
-        await State.SyncIncomingRingAsync(false);
-        await State.AcceptIncomingAsync();
-    }
+    private Task AnswerAsync() => State.AcceptIncomingAsync();
 
     private Task AssistantAsync() => State.HandToAssistantAsync();
 

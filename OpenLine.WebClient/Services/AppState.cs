@@ -116,11 +116,23 @@ public sealed class AppState : IAsyncDisposable
 
     public IReadOnlyList<AgentTurnDto> BotTranscript { get; private set; } = [];
 
+    /// <summary>
+    /// True after this browser claimed the inbound call and before the Voice SDK
+    /// connects. Distinct from <see cref="ShowIncoming"/> so Answer/Voicemail
+    /// are not left on screen after a successful claim.
+    /// </summary>
+    public bool ShowConnecting =>
+        !Voice.IsConnected
+        && !Voice.IsCalling
+        && ClaimedInboundAwaitingAccept() is not null;
+
+    public bool IncomingActionBusy { get; private set; }
+
     public bool ShowIncoming
     {
         get
         {
-            if (Voice.IsConnected || Voice.IsCalling)
+            if (Voice.IsConnected || Voice.IsCalling || ShowConnecting)
                 return false;
             if (!string.IsNullOrEmpty(Voice.LastError))
                 return false;
@@ -132,9 +144,6 @@ public sealed class AppState : IAsyncDisposable
                 return false;
             if (IsAbandonedIncoming(IncomingSyncedCall()) || IsAbandonedIncoming(RingingCall))
                 return false;
-            // This device already answered; keep the banner so the Voice SDK leg can connect.
-            if (ClaimedInboundAwaitingAccept() is not null)
-                return true;
             // Do not ring, or call notifications off: mute this user only.
             if (IncomingMutedForThisUser)
                 return false;
@@ -330,19 +339,26 @@ public sealed class AppState : IAsyncDisposable
     {
         ActionError = null;
         ActionNotice = null;
+        IncomingActionBusy = true;
+        Notify();
         try
         {
             var sid = IncomingParentSid();
             if (string.IsNullOrEmpty(sid))
             {
                 ActionError = "Could not answer: missing call id.";
-                Notify();
                 return;
             }
 
+            if (!await EnsureMicrophoneForCallAsync())
+                return;
+
             await EnsureVoiceRegisteredAsync();
             if (!Voice.IsRegistered)
+            {
+                ActionError ??= Voice.LastError ?? _api.LastError ?? "Voice is not ready.";
                 return;
+            }
 
             await Voice.ArmAutoAcceptAsync();
             var result = await _api.AnswerCallAsync(sid);
@@ -351,7 +367,6 @@ public sealed class AppState : IAsyncDisposable
             {
                 await Voice.DisarmAutoAcceptAsync();
                 await DismissIncomingAsync(sid, result.ConflictInfo?.Status ?? result.Call?.Status);
-                Notify();
                 return;
             }
 
@@ -359,13 +374,28 @@ public sealed class AppState : IAsyncDisposable
             {
                 await Voice.DisarmAutoAcceptAsync();
                 ActionError = result.Error ?? "Could not answer.";
-                Notify();
                 return;
+            }
+
+            if (result.Call is null)
+                RememberClaimedCall(sid);
+
+            try
+            {
+                await Voice.StopRingtoneAsync();
+            }
+            catch
+            {
+                // Autoplay/ringtone may already be gone.
             }
         }
         catch (Exception ex)
         {
             ActionError = ex.Message;
+        }
+        finally
+        {
+            IncomingActionBusy = false;
             Notify();
         }
     }
@@ -374,13 +404,14 @@ public sealed class AppState : IAsyncDisposable
     {
         ActionError = null;
         ActionNotice = null;
+        IncomingActionBusy = true;
+        Notify();
         try
         {
             var sid = RingingCall?.TwilioCallSid ?? IncomingParentSid();
             if (string.IsNullOrEmpty(sid))
             {
                 ActionError = "Could not start the assistant: missing call id.";
-                Notify();
                 return;
             }
 
@@ -389,25 +420,27 @@ public sealed class AppState : IAsyncDisposable
             if (result.Conflict)
             {
                 await DismissIncomingAsync(sid, result.ConflictInfo?.Status ?? result.Call?.Status);
-                Notify();
                 return;
             }
 
             if (!result.Succeeded)
             {
                 ActionError = result.Error ?? "Could not start the assistant.";
-                Notify();
                 return;
             }
 
             ActionNotice = "The assistant is answering.";
+            Notify();
             await DismissIncomingAsync(sid, result.Call?.Status ?? "bot");
             await RefreshBotTranscriptAsync();
-            Notify();
         }
         catch (Exception ex)
         {
             ActionError = ex.Message;
+        }
+        finally
+        {
+            IncomingActionBusy = false;
             Notify();
         }
     }
@@ -416,19 +449,26 @@ public sealed class AppState : IAsyncDisposable
     {
         ActionError = null;
         ActionNotice = null;
+        IncomingActionBusy = true;
+        Notify();
         try
         {
             var sid = BotCall?.TwilioCallSid;
             if (string.IsNullOrEmpty(sid))
             {
                 ActionError = "Could not take over: the assistant is not on a call.";
-                Notify();
                 return;
             }
 
+            if (!await EnsureMicrophoneForCallAsync())
+                return;
+
             await EnsureVoiceRegisteredAsync();
             if (!Voice.IsRegistered)
+            {
+                ActionError ??= Voice.LastError ?? _api.LastError ?? "Voice is not ready.";
                 return;
+            }
 
             await Voice.ArmAutoAcceptAsync();
             var result = await _api.AnswerCallAsync(sid);
@@ -436,7 +476,6 @@ public sealed class AppState : IAsyncDisposable
             if (result.Conflict)
             {
                 await Voice.DisarmAutoAcceptAsync();
-                Notify();
                 return;
             }
 
@@ -444,13 +483,19 @@ public sealed class AppState : IAsyncDisposable
             {
                 await Voice.DisarmAutoAcceptAsync();
                 ActionError = result.Error ?? "Could not take over the call.";
-                Notify();
                 return;
             }
+
+            if (result.Call is null)
+                RememberClaimedCall(sid);
         }
         catch (Exception ex)
         {
             ActionError = ex.Message;
+        }
+        finally
+        {
+            IncomingActionBusy = false;
             Notify();
         }
     }
@@ -498,13 +543,14 @@ public sealed class AppState : IAsyncDisposable
     {
         ActionError = null;
         ActionNotice = null;
+        IncomingActionBusy = true;
+        Notify();
         try
         {
             var sid = IncomingParentSid();
             if (string.IsNullOrEmpty(sid))
             {
                 ActionError = "Could not end call: missing call id.";
-                Notify();
                 return;
             }
 
@@ -513,23 +559,24 @@ public sealed class AppState : IAsyncDisposable
             if (result.Conflict)
             {
                 await DismissIncomingAsync(sid, result.ConflictInfo?.Status ?? result.Call?.Status);
-                Notify();
                 return;
             }
 
             if (!result.Succeeded)
             {
                 ActionError = result.Error ?? "Could not end call.";
-                Notify();
                 return;
             }
 
             await DismissIncomingAsync(sid, result.Call?.Status ?? "canceled");
-            Notify();
         }
         catch (Exception ex)
         {
             ActionError = ex.Message;
+        }
+        finally
+        {
+            IncomingActionBusy = false;
             Notify();
         }
     }
@@ -538,13 +585,14 @@ public sealed class AppState : IAsyncDisposable
     {
         ActionError = null;
         ActionNotice = null;
+        IncomingActionBusy = true;
+        Notify();
         try
         {
             var sid = IncomingParentSid();
             if (string.IsNullOrEmpty(sid))
             {
                 ActionError = "Could not send to voicemail: missing call id.";
-                Notify();
                 return;
             }
 
@@ -553,24 +601,26 @@ public sealed class AppState : IAsyncDisposable
             if (result.Conflict)
             {
                 await DismissIncomingAsync(sid, result.ConflictInfo?.Status ?? result.Call?.Status);
-                Notify();
                 return;
             }
 
             if (!result.Succeeded)
             {
                 ActionError = result.Error ?? "Could not send to voicemail.";
-                Notify();
                 return;
             }
 
             ActionNotice = "Sent to voicemail.";
-            await DismissIncomingAsync(sid, result.Call?.Status ?? "voicemail");
             Notify();
+            await DismissIncomingAsync(sid, result.Call?.Status ?? "voicemail");
         }
         catch (Exception ex)
         {
             ActionError = ex.Message;
+        }
+        finally
+        {
+            IncomingActionBusy = false;
             Notify();
         }
     }
@@ -579,7 +629,16 @@ public sealed class AppState : IAsyncDisposable
     {
         try
         {
+            var claimedSid = ClaimedInboundAwaitingAccept()?.TwilioCallSid;
             await Voice.HangupAsync();
+            if (!string.IsNullOrEmpty(claimedSid))
+            {
+                var result = await _api.HangupCallAsync(claimedSid);
+                ApplyCallAction(result);
+                if (result.Succeeded || result.Conflict)
+                    await DismissIncomingAsync(claimedSid, result.Call?.Status ?? result.ConflictInfo?.Status ?? "completed");
+            }
+            Notify();
         }
         catch (Exception ex)
         {
@@ -1451,12 +1510,39 @@ public sealed class AppState : IAsyncDisposable
         };
     }
 
+    private async Task<bool> EnsureMicrophoneForCallAsync()
+    {
+        try
+        {
+            var status = await Voice.RequestMicrophoneAsync();
+            status = await Voice.GetMicrophoneStatusAsync();
+            ApplyMicrophoneStatus(status, promptIfMissing: true);
+            if (string.Equals(status, "granted", StringComparison.OrdinalIgnoreCase))
+                return true;
+
+            ActionError = string.Equals(status, "denied", StringComparison.OrdinalIgnoreCase)
+                ? "Microphone is blocked. Allow it for this site in the browser settings, then try Answer again."
+                : "Allow the microphone so this browser can take the call.";
+            return false;
+        }
+        catch (Exception ex)
+        {
+            MicrophoneStatus = "denied";
+            ShowMicSetup = true;
+            ActionError = string.IsNullOrWhiteSpace(ex.Message)
+                ? "Allow the microphone so this browser can take the call."
+                : ex.Message;
+            return false;
+        }
+    }
+
     private async Task DismissIncomingAsync(string? sid, string? status)
     {
         var next = string.IsNullOrWhiteSpace(status)
             ? "canceled"
             : status.Trim();
         MarkLocalCallStatus(sid, next);
+        Notify();
         await IgnoreIncomingQuietlyAsync();
         try
         {
@@ -1503,7 +1589,12 @@ public sealed class AppState : IAsyncDisposable
 
         var call = IncomingSyncedCall();
         if (call is null)
-            return Voice.IsIncoming;
+        {
+            var sid = Voice.IncomingParentCallSid;
+            return Voice.IsIncoming
+                && !string.IsNullOrEmpty(sid)
+                && !IsIncomingClosed(sid);
+        }
 
         if (IsEndedOrVoicemail(call.Status) || IsHandledAway(call) || IsAbandonedIncoming(call))
             return false;
@@ -1552,6 +1643,27 @@ public sealed class AppState : IAsyncDisposable
             ? Voice.IncomingParentCallSid
             : RingingCall?.TwilioCallSid
                 ?? ClaimedInboundAwaitingAccept()?.TwilioCallSid;
+
+    private void RememberClaimedCall(string sid)
+    {
+        var existing = _calls.Values.FirstOrDefault(c =>
+                string.Equals(c.TwilioCallSid, sid, StringComparison.Ordinal))
+            ?? IncomingSyncedCall()
+            ?? RingingCall
+            ?? BotCall;
+        if (existing is null || string.IsNullOrEmpty(existing.Id))
+            return;
+
+        MergeCalls([
+            existing with
+            {
+                Status = "in-progress",
+                AnsweredByEmail = Me?.Email,
+                AnsweredByIdentity = ClientIdentity,
+                UpdatedAt = DateTimeOffset.UtcNow
+            }
+        ]);
+    }
 
     private void ApplyCallAction(CallActionResult result)
     {
