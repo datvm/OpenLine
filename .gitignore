@@ -443,3 +443,4 @@ OpenLine.Android/**/.cxx/
 !OpenLine.Android/app/src/debug/
 !OpenLine.Android/app/src/debug/**
 
+DesignArtifacts/
