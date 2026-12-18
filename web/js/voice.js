@@ -154,7 +154,7 @@
       customParam(call, "parentCallSid") ||
       "";
     invoke("OnIncoming", String(from), String(parentSid));
-    acceptPending();
+    void acceptPending();
   }
 
   async function ensureTwilio() {
@@ -187,7 +187,7 @@
       const from = (call.parameters && (call.parameters.From || call.parameters.from)) || call.from || "";
       const parentSid = customParam(call, "parentCallSid") || customParam(call, "ParentCallSid") || "";
       invoke("OnIncoming", String(from), String(parentSid));
-      acceptPending();
+      void acceptPending();
     });
     device.on("error", (err) => invoke("OnError", errorMessage(err)));
     voice._device = device;
@@ -298,23 +298,35 @@
     }
   }
 
-  function acceptPending() {
+  async function acceptCall(call) {
+    if (!call) return;
+    if (typeof call.answer === "function") {
+      await call.answer({ audio: true, video: false });
+      return;
+    }
+    if (typeof call.accept === "function") {
+      await call.accept();
+    }
+  }
+
+  async function acceptPending() {
     if (!voice._autoAcceptNext || !voice._call) return;
     const call = voice._call;
     const status = typeof call.status === "function" ? call.status() : call.status || "pending";
     if (status && status !== "pending" && status !== "ringing" && status !== "created") return;
     clearAutoAccept();
     try {
-      if (typeof call.answer === "function") call.answer({ audio: true, video: false });
-      else if (typeof call.accept === "function") call.accept();
-    } catch (_) { /* ignore */ }
+      await acceptCall(call);
+    } catch (err) {
+      invoke("OnError", errorMessage(err));
+    }
   }
 
   function armAutoAccept() {
     voice._autoAcceptNext = true;
     if (voice._autoAcceptTimer) clearTimeout(voice._autoAcceptTimer);
     voice._autoAcceptTimer = setTimeout(clearAutoAccept, 25000);
-    acceptPending();
+    return acceptPending();
   }
 
   function disarmAutoAccept() {
@@ -323,9 +335,9 @@
 
   function accept() {
     const call = voice._call;
-    if (!call) return;
-    if (typeof call.answer === "function") call.answer({ audio: true, video: false });
-    else call.accept?.();
+    if (!call) return Promise.resolve();
+    clearAutoAccept();
+    return acceptCall(call).catch((err) => invoke("OnError", errorMessage(err)));
   }
 
   function ignore() {
