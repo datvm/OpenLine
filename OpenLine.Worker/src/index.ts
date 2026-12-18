@@ -185,6 +185,10 @@ async function readJson<T>(request: Request): Promise<T> {
   return (await request.json()) as T;
 }
 
+function assistantAvailable(env: Env): boolean {
+  return providerIdOf(env) !== "signalwire" && Boolean(env.GEMINI_API_KEY?.trim());
+}
+
 async function mePayload(env: Env, user: UserRow) {
   const holdMusicUrl = await getHoldMusicUrl(env.DB);
   const numbers = await ensureNumbers(env);
@@ -194,6 +198,7 @@ async function mePayload(env: Env, user: UserRow) {
     provider: providerIdOf(env),
     defaultE164: fallback?.e164 ?? null,
     firebase: androidFirebaseClient(env),
+    assistantAvailable: assistantAvailable(env),
   };
 }
 

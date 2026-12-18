@@ -15,7 +15,8 @@ public sealed record MeDto(
     string? Provider = null,
     string? DefaultE164 = null,
     string? Role = null,
-    bool IsOwner = false);
+    bool IsOwner = false,
+    bool AssistantAvailable = false);
 
 public sealed record HouseholdUserDto(string Email, string? Name, string Role, DateTimeOffset CreatedAt);
 

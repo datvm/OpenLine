@@ -12,10 +12,15 @@
                 <option value="@device.Id">@device.Label</option>
             }
         </select>
-        <input type="range" min="0" max="100" step="1"
-               aria-label="Microphone volume"
-               value="@InputVolumePercent"
-               @oninput="OnInputVolume" />
+        <div class="banner-audio-meter"
+             data-openline-level="input"
+             role="meter"
+             aria-label="Microphone level"
+             aria-valuemin="0"
+             aria-valuemax="100"
+             aria-valuenow="0">
+            <span class="banner-audio-meter-fill"></span>
+        </div>
     </label>
     <label class="banner-audio-device">
         <span>Speaker</span>
@@ -29,17 +34,20 @@
                 <option value="@device.Id">@device.Label</option>
             }
         </select>
-        <input type="range" min="0" max="100" step="1"
-               aria-label="Speaker volume"
-               value="@OutputVolumePercent"
-               @oninput="OnOutputVolume" />
+        <div class="banner-audio-meter"
+             data-openline-level="output"
+             role="meter"
+             aria-label="Speaker level"
+             aria-valuemin="0"
+             aria-valuemax="100"
+             aria-valuenow="0">
+            <span class="banner-audio-meter-fill"></span>
+        </div>
     </label>
 </div>
 
 @code {
     private bool _loaded;
-    private double _inputVolume = 1;
-    private double _outputVolume = 1;
 
     private IReadOnlyList<AudioDeviceOption> Inputs =>
         State.Voice.Audio.Inputs.Count > 0
@@ -51,14 +59,10 @@
             ? State.Voice.Audio.Outputs
             : [new AudioDeviceOption { Id = "default", Label = "System default" }];
 
-    private int InputVolumePercent => (int)Math.Round(_inputVolume * 100);
-    private int OutputVolumePercent => (int)Math.Round(_outputVolume * 100);
-
     protected override void OnInitialized()
     {
         State.Changed += OnChanged;
         State.Voice.Changed += OnChanged;
-        SyncVolumesFromVoice();
     }
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
@@ -67,20 +71,18 @@
             return;
         _loaded = true;
         await State.Voice.RefreshAudioDevicesAsync();
-        SyncVolumesFromVoice();
+        await State.Voice.StartAudioMetersAsync();
         await InvokeAsync(StateHasChanged);
     }
 
     private void OnChanged()
     {
-        SyncVolumesFromVoice();
-        _ = InvokeAsync(StateHasChanged);
-    }
-
-    private void SyncVolumesFromVoice()
-    {
-        _inputVolume = State.Voice.Audio.InputVolume;
-        _outputVolume = State.Voice.Audio.OutputVolume;
+        _ = InvokeAsync(async () =>
+        {
+            if (_loaded)
+                await State.Voice.StartAudioMetersAsync();
+            StateHasChanged();
+        });
     }
 
     private Task OnInputDevice(ChangeEventArgs e) =>
@@ -89,34 +91,10 @@
     private Task OnOutputDevice(ChangeEventArgs e) =>
         State.Voice.SetAudioOutputAsync(e.Value as string);
 
-    private Task OnInputVolume(ChangeEventArgs e)
-    {
-        _inputVolume = ParseVolume(e.Value);
-        return State.Voice.SetInputVolumeAsync(_inputVolume);
-    }
-
-    private Task OnOutputVolume(ChangeEventArgs e)
-    {
-        _outputVolume = ParseVolume(e.Value);
-        return State.Voice.SetOutputVolumeAsync(_outputVolume);
-    }
-
-    private static double ParseVolume(object? value)
-    {
-        if (value is null)
-            return 1;
-        if (!double.TryParse(
-                Convert.ToString(value, System.Globalization.CultureInfo.InvariantCulture),
-                System.Globalization.NumberStyles.Number,
-                System.Globalization.CultureInfo.InvariantCulture,
-                out var percent))
-            return 1;
-        return Math.Clamp(percent / 100d, 0, 1);
-    }
-
     public void Dispose()
     {
         State.Changed -= OnChanged;
         State.Voice.Changed -= OnChanged;
+        _ = State.Voice.StopAudioMetersAsync();
     }
 }
