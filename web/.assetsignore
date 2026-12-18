@@ -1,0 +1,5 @@
+*.br
+*.gz
+*.map
+_redirects
+appsettings.Development.json
