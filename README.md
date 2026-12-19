@@ -2,7 +2,7 @@
 
 OpenLine is a self-hosted household phone: Twilio **or** SignalWire (one provider at a time), several numbers on that provider, shared SMS and call history, a web PWA, and optional Android. Household members pick which line to call or SMS from. Multiple people and devices share one inbox per other party — receive and place calls, send SMS, and (Twilio only) optionally let an AI assistant handle a call. It is generally runnable on Cloudflare Workers Free (D1 + R2; no Durable Objects). Cloudflare Access is login (passkeys on the web; Android types only the Worker URL, then Access passkey, then a Worker-issued app token). The Worker coordinates the carrier; human call audio stays on the device.
 
-Worker setup, secrets, Access, and Twilio webhooks: [OpenLine.Worker/README.md](OpenLine.Worker/README.md). Android: [OpenLine.Android/README.md](OpenLine.Android/README.md). PSTN inbound test call: [OpenLine.TwilioTestCall/README.md](OpenLine.TwilioTestCall/README.md).
+Worker setup, secrets, Access, and Twilio webhooks: [OpenLine.Worker/README.md](OpenLine.Worker/README.md). Android: [OpenLine.Android/README.md](OpenLine.Android/README.md). PSTN inbound test call (Twilio DID→DID): [OpenLine.TwilioTestCall/README.md](OpenLine.TwilioTestCall/README.md). SignalWire DID→Twilio household DID: [OpenLine.SignalWireTestCall/README.md](OpenLine.SignalWireTestCall/README.md).
 
 ## Layout
 
@@ -12,6 +12,7 @@ Worker setup, secrets, Access, and Twilio webhooks: [OpenLine.Worker/README.md](
 | `OpenLine.WebClient` | Blazor WebAssembly PWA (Calls, Messages, Voicemail, Settings). |
 | `OpenLine.Android` | Optional native phone for the same Worker API. |
 | `OpenLine.TwilioTestCall` | Optional .NET console: PSTN test call into a household DID (play MP3, save recording). |
+| `OpenLine.SignalWireTestCall` | Optional .NET console: PSTN test call from a SignalWire DID into a Twilio household DID (play MP3, save recording). |
 
 ## Prerequisites
 
@@ -53,4 +54,4 @@ Deploy steps, secrets, and webhook paths are in the [Worker README](OpenLine.Wor
 
 ## CI
 
-GitHub Actions (`.github/workflows/ci.yml`) runs `npm run typecheck` and `npm test` in `OpenLine.Worker` and `dotnet publish` of `OpenLine.WebClient` on pull requests and pushes to `main`.
+GitHub Actions (`.github/workflows/ci.yml`) runs `npm run typecheck` and `npm test` in `OpenLine.Worker`, `dotnet publish` of `OpenLine.WebClient`, and `dotnet build` of the Twilio and SignalWire test-call consoles on pull requests and pushes to `main`.
