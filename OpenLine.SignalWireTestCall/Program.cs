@@ -80,28 +80,104 @@ static async Task<int> RunOutboundAsync(SignalWireSettings settings, bool yes)
     }
 
     using var laml = new LamlClient(settings);
+    // One Calls.create only. Extra OpenLine rings after hangup/Ctrl+C are leftover
+    // SW legs (parent still playing, or a retry child), not a second create.
     var call = await laml.CreateCallAsync(twiml, settings);
     Console.WriteLine($"Placed {call.Sid} status={call.Status}");
+    Console.WriteLine("Ctrl+C hangs up this SignalWire parent and any extra From→To legs. It does not place another call.");
 
-    var finished = await WaitUntilCallFinishedAsync(laml, call.Sid, TimeSpan.FromMinutes(5));
-    Console.WriteLine($"Call ended status={finished.Status} duration={finished.Duration}s");
-
-    if (finished.Status is "failed" or "busy" or "no-answer" or "canceled")
+    using var cts = new CancellationTokenSource();
+    Console.CancelKeyPress += (_, e) =>
     {
-        Console.Error.WriteLine("No recording expected for this status.");
-        return 2;
-    }
+        e.Cancel = true;
+        Console.WriteLine();
+        Console.WriteLine("Stopping — hanging up SignalWire parent (no new Calls.create)...");
+        cts.Cancel();
+    };
 
-    var recording = await WaitForRecordingAsync(laml, call.Sid, TimeSpan.FromSeconds(90));
-    if (recording is null)
+    using var sweepCts = CancellationTokenSource.CreateLinkedTokenSource(cts.Token);
+    var sweep = Task.Run(async () =>
     {
-        Console.Error.WriteLine("Call finished but no recording appeared. Check SignalWire Dashboard → Logs → Calls.");
-        return 3;
-    }
+        while (!sweepCts.IsCancellationRequested)
+        {
+            try
+            {
+                await HangupExtraLegsAsync(laml, settings.From, settings.To, call.Sid);
+            }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine($"Extra-leg sweep failed: {ex.Message}");
+            }
 
-    var saved = await laml.DownloadRecordingAsync(settings, recording.Sid);
-    Console.WriteLine($"Saved {saved}");
-    return 0;
+            try
+            {
+                await Task.Delay(2000, sweepCts.Token);
+            }
+            catch (OperationCanceledException)
+            {
+                break;
+            }
+        }
+    });
+
+    try
+    {
+        var finished = await WaitUntilCallFinishedAsync(
+            laml, call.Sid, TimeSpan.FromMinutes(5), cts.Token);
+
+        if (cts.IsCancellationRequested)
+        {
+            Console.WriteLine("SignalWire legs hung up. OpenLine should not get another inbound from this console.");
+            return 0;
+        }
+
+        if (finished is null)
+        {
+            Console.Error.WriteLine("Call did not finish.");
+            return 2;
+        }
+
+        Console.WriteLine($"Call ended status={finished.Status} duration={finished.Duration}s");
+
+        if (finished.Status is "failed" or "busy" or "no-answer" or "canceled")
+        {
+            Console.Error.WriteLine("No recording expected for this status.");
+            return 2;
+        }
+
+        var recording = await WaitForRecordingAsync(laml, call.Sid, TimeSpan.FromSeconds(90), cts.Token);
+        if (recording is null)
+        {
+            Console.Error.WriteLine("Call finished but no recording appeared. Check SignalWire Dashboard → Logs → Calls.");
+            return 3;
+        }
+
+        var saved = await laml.DownloadRecordingAsync(settings, recording.Sid, cts.Token);
+        if (saved is null)
+            return 3;
+        Console.WriteLine($"Saved {saved}");
+        return 0;
+    }
+    catch (OperationCanceledException)
+    {
+        Console.WriteLine("SignalWire legs hung up. OpenLine should not get another inbound from this console.");
+        return 0;
+    }
+    finally
+    {
+        sweepCts.Cancel();
+        try { await sweep.WaitAsync(TimeSpan.FromSeconds(5)); }
+        catch { /* ignore */ }
+        try
+        {
+            await laml.HangupCallAsync(call.Sid);
+            await HangupLiveLegsAsync(laml, settings.From, settings.To, keepSid: null);
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"Hangup live legs failed: {ex.Message}");
+        }
+    }
 }
 
 static async Task<int> RunInboundAsync(
@@ -132,7 +208,9 @@ static async Task<int> RunInboundAsync(
     }
 
     var downloaded = new ConcurrentDictionary<string, byte>(StringComparer.OrdinalIgnoreCase);
+    var liveInbound = new ConcurrentDictionary<string, byte>(StringComparer.OrdinalIgnoreCase);
     using var laml = new LamlClient(settings);
+    using var cts = new CancellationTokenSource();
 
     await using var server = await LocalHttpServer.StartAsync(
         settings.PublicBaseUrl,
@@ -171,6 +249,17 @@ static async Task<int> RunInboundAsync(
                 var to = FormValue(form, "To");
                 var callSid = FormValue(form, "CallSid");
                 Console.WriteLine($"Inbound CallSid={callSid} From={from} To={to}");
+                if (cts.IsCancellationRequested)
+                {
+                    // Stopping: Hangup only. Never Dial / never re-originate.
+                    await WriteTwimlAsync(res, HangupTwiml());
+                    if (callSid.Length > 0)
+                        _ = laml.HangupCallAsync(callSid);
+                    return;
+                }
+
+                if (callSid.Length > 0)
+                    liveInbound.TryAdd(callSid, 0);
                 var clip = playUrl;
                 await WriteTwimlAsync(res, BuildInboundTwiml(settings, publicBase, clip));
                 return;
@@ -181,8 +270,27 @@ static async Task<int> RunInboundAsync(
                 var callSid = FormValue(form, "CallSid");
                 var recordingSid = FormValue(form, "RecordingSid");
                 Console.WriteLine($"Record finished CallSid={callSid} RecordingSid={recordingSid}");
-                await WriteTwimlAsync(res, "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Response><Hangup/></Response>");
+                // Hangup only — Dial / a new Calls.create here would start another inbound.
+                await WriteTwimlAsync(res, HangupTwiml());
+                if (callSid.Length > 0)
+                    liveInbound.TryAdd(callSid, 0);
                 _ = SaveInboundRecordingAsync(laml, settings, downloaded, recordingSid, callSid);
+                return;
+            }
+
+            if (string.Equals(path, "/status", StringComparison.OrdinalIgnoreCase))
+            {
+                var callSid = FormValue(form, "CallSid");
+                var callStatus = FormValue(form, "CallStatus");
+                Console.WriteLine($"Status callback CallSid={callSid} CallStatus={callStatus}");
+                res.StatusCode = 204;
+                res.ContentLength64 = 0;
+                if (callSid.Length > 0
+                    && callStatus is "completed" or "canceled" or "busy" or "failed" or "no-answer")
+                {
+                    _ = laml.HangupCallAsync(callSid);
+                }
+
                 return;
             }
 
@@ -318,16 +426,15 @@ static async Task<int> RunInboundAsync(
 
     PrintManualRestore(original);
 
-    using var cts = new CancellationTokenSource();
     Console.CancelKeyPress += (_, e) =>
     {
         e.Cancel = true;
         Console.WriteLine();
-        Console.WriteLine("Stopping...");
+        Console.WriteLine("Stopping — hanging up live inbound legs and restoring Voice URL...");
         cts.Cancel();
     };
 
-    Console.WriteLine("Listening. Hang up when done; recordings download automatically. Ctrl+C stops and restores.");
+    Console.WriteLine("Listening. Hang up when done; recordings download automatically. Ctrl+C hangs up, restores Voice URL, and does not Dial.");
     var restoreFailed = false;
     try
     {
@@ -339,6 +446,19 @@ static async Task<int> RunInboundAsync(
     }
     finally
     {
+        foreach (var sid in liveInbound.Keys)
+        {
+            try
+            {
+                await laml.HangupCallAsync(sid);
+                Console.WriteLine($"Hung up inbound {sid}");
+            }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine($"Hangup {sid} failed: {ex.Message}");
+            }
+        }
+
         if (retargeted && original is not null)
         {
             Console.WriteLine("Restoring SignalWire Voice URL...");
@@ -401,11 +521,13 @@ static async Task SaveInboundRecordingAsync(
             return;
 
         var saved = await laml.DownloadRecordingAsync(settings, sid);
+        if (saved is null)
+            return;
         Console.WriteLine($"Saved {saved}");
     }
     catch (Exception ex)
     {
-        Console.Error.WriteLine($"Recording download failed: {ex.Message}");
+        Console.Error.WriteLine($"Recording download skipped: {ex.Message}");
     }
 }
 
@@ -508,12 +630,15 @@ static SignalWireSettings LoadSettings()
     return settings;
 }
 
+static string HangupTwiml() =>
+    "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Response><Hangup/></Response>";
+
 static string BuildPlayTwiml(string playUrl, int loop)
 {
     var url = XmlEscape(playUrl);
     var play = $"<Play loop=\"{loop}\">{url}</Play>";
-    var pause = loop > 0 ? "<Pause length=\"180\"/>" : "";
-    return $"<?xml version=\"1.0\" encoding=\"UTF-8\"?><Response>{play}{pause}</Response>";
+    // No Dial, no action URL, no status callback — those can re-originate after hangup.
+    return $"<?xml version=\"1.0\" encoding=\"UTF-8\"?><Response>{play}</Response>";
 }
 
 static string XmlEscape(string value) =>
@@ -522,37 +647,70 @@ static string XmlEscape(string value) =>
         .Replace(">", "&gt;", StringComparison.Ordinal)
         .Replace("\"", "&quot;", StringComparison.Ordinal);
 
-static async Task<LamlCall> WaitUntilCallFinishedAsync(LamlClient laml, string callSid, TimeSpan limit)
+static async Task<LamlCall> WaitUntilCallFinishedAsync(
+    LamlClient laml,
+    string callSid,
+    TimeSpan limit,
+    CancellationToken ct)
 {
     var deadline = DateTime.UtcNow + limit;
     LamlCall call;
     do
     {
-        await Task.Delay(2000);
+        await Task.Delay(2000, ct);
         call = await laml.FetchCallAsync(callSid);
         Console.WriteLine($"  {call.Status}");
         if (!IsInFlight(call.Status))
             return call;
     } while (DateTime.UtcNow < deadline);
 
-    throw new TimeoutException($"Call {callSid} still {call.Status} after {limit.TotalMinutes:0} minutes.");
+    Console.WriteLine($"Call {callSid} still {call.Status} after {limit.TotalMinutes:0} minutes — hanging up.");
+    await laml.HangupCallAsync(callSid);
+    return await laml.FetchCallAsync(callSid);
+}
+
+static async Task HangupExtraLegsAsync(LamlClient laml, string from, string to, string keepSid)
+{
+    var live = await laml.ListLiveCallsAsync(from, to);
+    foreach (var extra in live)
+    {
+        if (string.Equals(extra.Sid, keepSid, StringComparison.OrdinalIgnoreCase))
+            continue;
+        Console.WriteLine($"Hanging up extra live leg {extra.Sid} status={extra.Status} (not placing another call).");
+        await laml.HangupCallAsync(extra.Sid);
+    }
+}
+
+static async Task HangupLiveLegsAsync(LamlClient laml, string from, string to, string? keepSid)
+{
+    var live = await laml.ListLiveCallsAsync(from, to);
+    foreach (var leg in live)
+    {
+        if (keepSid is not null && string.Equals(leg.Sid, keepSid, StringComparison.OrdinalIgnoreCase))
+            continue;
+        Console.WriteLine($"Hanging up SignalWire leg {leg.Sid} status={leg.Status}");
+        await laml.HangupCallAsync(leg.Sid);
+    }
 }
 
 static bool IsInFlight(string? status) =>
     status is "queued" or "ringing" or "in-progress" or "initiated";
 
-static async Task<LamlRecording?> WaitForRecordingAsync(LamlClient laml, string callSid, TimeSpan limit)
+static async Task<LamlRecording?> WaitForRecordingAsync(
+    LamlClient laml, string callSid, TimeSpan limit, CancellationToken ct = default)
 {
     var deadline = DateTime.UtcNow + limit;
     while (DateTime.UtcNow < deadline)
     {
+        ct.ThrowIfCancellationRequested();
         var recordings = await laml.ListRecordingsAsync(callSid);
         var ready = recordings.FirstOrDefault(r =>
-            string.Equals(r.Status, "completed", StringComparison.OrdinalIgnoreCase));
+            r.Status.Equals("completed", StringComparison.OrdinalIgnoreCase)
+            || r.Status.Equals("finished", StringComparison.OrdinalIgnoreCase));
         if (ready is not null)
             return ready;
         Console.WriteLine("  waiting for recording...");
-        await Task.Delay(2000);
+        await Task.Delay(2000, ct);
     }
 
     return null;
@@ -786,6 +944,77 @@ sealed class LamlClient : IDisposable
         };
     }
 
+    public async Task<bool> UpdateCallAsync(string callSid, Dictionary<string, string> fields)
+    {
+        using var content = new FormUrlEncodedContent(fields);
+        using var response = await _http.PostAsync(
+            $"{_restUrl}/Calls/{Uri.EscapeDataString(callSid)}.json", content);
+        if (response.IsSuccessStatusCode)
+            return true;
+        var json = await ReadJsonAsync(response);
+        Console.Error.WriteLine(FormatError($"Calls.update {callSid}", response.StatusCode, json));
+        return false;
+    }
+
+    public async Task HangupCallAsync(string callSid)
+    {
+        if (callSid.Length == 0)
+            return;
+        try
+        {
+            var current = await FetchCallAsync(callSid);
+            if (current.Status is not ("queued" or "initiated" or "ringing" or "in-progress"))
+                return;
+        }
+        catch
+        {
+            // Still POST completed; fetch can 404 after the provider already ended it.
+        }
+
+        if (await UpdateCallAsync(callSid, new Dictionary<string, string> { ["Status"] = "completed" }))
+            return;
+        await UpdateCallAsync(callSid, new Dictionary<string, string> { ["Status"] = "canceled" });
+    }
+
+    public async Task<IReadOnlyList<LamlCall>> ListLiveCallsAsync(string from, string to)
+    {
+        var live = new Dictionary<string, LamlCall>(StringComparer.OrdinalIgnoreCase);
+        foreach (var status in new[] { "queued", "initiated", "ringing", "in-progress" })
+        {
+            var qs =
+                $"From={Uri.EscapeDataString(from)}&To={Uri.EscapeDataString(to)}&Status={status}&PageSize=20";
+            using var response = await _http.GetAsync($"{_restUrl}/Calls.json?{qs}");
+            var json = await ReadJsonAsync(response);
+            if (!response.IsSuccessStatusCode)
+            {
+                Console.Error.WriteLine(FormatError("Calls.list", response.StatusCode, json));
+                continue;
+            }
+
+            if (json.ValueKind != JsonValueKind.Object
+                || !json.TryGetProperty("calls", out var list)
+                || list.ValueKind != JsonValueKind.Array)
+            {
+                continue;
+            }
+
+            foreach (var item in list.EnumerateArray())
+            {
+                var sid = StringProp(item, "sid");
+                if (sid.Length == 0)
+                    continue;
+                live[sid] = new LamlCall
+                {
+                    Sid = sid,
+                    Status = StringProp(item, "status"),
+                    Duration = StringProp(item, "duration"),
+                };
+            }
+        }
+
+        return live.Values.ToList();
+    }
+
     public async Task<IReadOnlyList<LamlRecording>> ListRecordingsAsync(string callSid)
     {
         using var response = await _http.GetAsync(
@@ -924,21 +1153,53 @@ sealed class LamlClient : IDisposable
         return next.StartsWith('/') ? origin + next : origin + "/" + next;
     }
 
-    public async Task<string> DownloadRecordingAsync(SignalWireSettings settings, string recordingSid)
+    public async Task<string?> DownloadRecordingAsync(
+        SignalWireSettings settings, string recordingSid, CancellationToken ct = default)
     {
-        var ext = settings.RecordingFormat == "wav" ? "wav" : "mp3";
-        var url = $"{_restUrl}/Recordings/{Uri.EscapeDataString(recordingSid)}.{ext}";
+        var preferred = settings.RecordingFormat == "wav" ? "wav" : "mp3";
+        var other = preferred == "wav" ? "mp3" : "wav";
         var destDir = Path.GetFullPath(settings.OutputDirectory);
         Directory.CreateDirectory(destDir);
-        var dest = Path.Combine(destDir, $"{recordingSid}.{ext}");
 
-        var bytes = await GetMediaAsync(url);
-        await File.WriteAllBytesAsync(dest, bytes);
-        return dest;
+        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(90);
+        string? lastError = null;
+        var attempt = 0;
+        while (DateTime.UtcNow < deadline)
+        {
+            ct.ThrowIfCancellationRequested();
+            attempt++;
+            foreach (var ext in new[] { preferred, other })
+            {
+                // Auth against the Space LaML URL (not api.twilio.com). .mp3/.wav
+                // required; SW returns 404 empty body until the file exists.
+                var url = $"{_restUrl}/Recordings/{Uri.EscapeDataString(recordingSid)}.{ext}";
+                var (bytes, error) = await TryGetMediaAsync(url);
+                if (bytes is { Length: > 0 })
+                {
+                    var dest = Path.Combine(destDir, $"{recordingSid}.{ext}");
+                    await File.WriteAllBytesAsync(dest, bytes);
+                    return dest;
+                }
+
+                lastError = error ?? $"no {ext} body";
+            }
+
+            Console.WriteLine($"  recording media not ready ({lastError}); retrying mp3 and wav...");
+            await Task.Delay(2000, ct);
+        }
+
+        Console.Error.WriteLine(
+            $"Skipping recording {recordingSid}: no .mp3 or .wav after {attempt} attempt(s). " +
+            $"Last: {lastError ?? "HTTP 404 empty body"}. " +
+            "SignalWire often 404s until transcode finishes; grab it from Dashboard → LaML → Recordings if needed.");
+        return null;
     }
 
-    async Task<byte[]> GetMediaAsync(string url)
+    async Task<(byte[]? bytes, string? error)> TryGetMediaAsync(string url, int hops = 0)
     {
+        if (hops > 4)
+            return (null, "too many redirects");
+
         using var request = new HttpRequestMessage(HttpMethod.Get, url);
         request.Headers.Accept.Clear();
         request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("*/*"));
@@ -946,22 +1207,41 @@ sealed class LamlClient : IDisposable
         var code = (int)response.StatusCode;
         if (code is 301 or 302 or 303 or 307 or 308)
         {
-            var location = response.Headers.Location
-                ?? throw new InvalidOperationException("Recording redirect had no Location.");
+            var location = response.Headers.Location;
+            if (location is null)
+                return (null, "redirect had no Location");
             if (!location.IsAbsoluteUri)
                 location = new Uri(new Uri(url), location);
             if (!string.Equals(location.Scheme, "https", StringComparison.OrdinalIgnoreCase))
-                throw new InvalidOperationException("Recording redirect was not HTTPS.");
-            return await _anon.GetByteArrayAsync(location);
+                return (null, "redirect was not HTTPS");
+
+            // Keep Basic auth on *.signalwire.com (Space URL / files.signalwire.com).
+            // Do not forward auth to S3; it rejects the header.
+            if (location.Host.EndsWith(".signalwire.com", StringComparison.OrdinalIgnoreCase))
+                return await TryGetMediaAsync(location.ToString(), hops + 1);
+
+            try
+            {
+                var anon = await _anon.GetByteArrayAsync(location);
+                return anon.Length > 0 ? (anon, null) : (null, "redirect body empty");
+            }
+            catch (HttpRequestException ex)
+            {
+                return (null, $"redirect HTTP {(int?)ex.StatusCode ?? 0}: {ex.Message}");
+            }
         }
+
+        if (code == 404)
+            return (null, "HTTP 404 empty body");
 
         if (!response.IsSuccessStatusCode)
         {
             var json = await ReadJsonAsync(response);
-            throw new InvalidOperationException(FormatError("Recordings.download", response.StatusCode, json));
+            return (null, FormatError("Recordings.download", response.StatusCode, json));
         }
 
-        return await response.Content.ReadAsByteArrayAsync();
+        var body = await response.Content.ReadAsByteArrayAsync();
+        return body.Length > 0 ? (body, null) : (null, "empty body");
     }
 
     static async Task<JsonElement> ReadJsonAsync(HttpResponseMessage response)

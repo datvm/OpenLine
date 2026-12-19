@@ -58,6 +58,8 @@ Or from this folder: `dotnet run`. Press Enter to place the call (or `dotnet run
 
 This does not change Voice URLs. Default Play is Twilio’s public demo MP3. Local file: `PlayPath` + `cloudflared` on PATH, or `PublicBaseUrl`.
 
+Ctrl+C after the call is placed **hangs up the SignalWire parent** (`POST …/Calls/{Sid}` `Status=completed`, then `canceled`) and any other live From→To legs. It does **not** `Calls.create` again. Outbound TwiML is `<Play>` only (no `<Dial>`, no action/status callback that could re-originate). While the parent is up, extra ringing/in-progress legs with the same From/To are hung up so OpenLine does not get another inbound after you hang up or stop the console.
+
 ## Inbound (call the SignalWire DID)
 
 Same secrets. `From` is the SignalWire number that should ring. `To` is unused. `cloudflared` on PATH (or `SignalWire:PublicBaseUrl` if you already have a tunnel to this process).
@@ -74,7 +76,7 @@ What happens:
 2. Looks up `IncomingPhoneNumbers` for `SignalWire:From`. Refuses if that number is `+14314444467` or `+14314444627`.
 3. If the current `call_handler` is LaML (`laml_webhooks` / `laml_application`), POSTs `VoiceUrl` to `{tunnel}/voice` and clears `VoiceApplicationSid` so the webhook is used.
 4. You call the SignalWire DID (see below). The webhook answers with a short Say (or one Play if `PlayPath` is set), then `<Record>` until hangup or `InboundMaxLengthSeconds` (default 360). Recording downloads like outbound.
-5. Ctrl+C restores the saved Voice URL / Voice Application SID.
+5. Ctrl+C hangs up live inbound CallSids, restores the saved Voice URL / Voice Application SID, and does not Dial. Webhooks after stop return `<Hangup/>` (voice/record action) or 204 (status). Never a `<Dial>` or another `Calls.create`.
 
 If restore cannot be guaranteed (`call_handler` is something other than LaML), the app refuses unless you pass `--retarget-anyway`. `--no-retarget` skips the API change: print the webhook URL and set Voice URL in the SignalWire dashboard yourself, then restore it yourself.
 
@@ -117,7 +119,7 @@ Outbound TwiML is inline (`Twiml=` on `Calls.create`). `PlayLoop` default `0` re
 
 ## Recording
 
-Outbound: `Record=true` on `Calls.create`. Inbound: `<Record>` on the voice webhook (`action` + `recordingStatusCallback` so the Voice URL does not loop). After the recording is ready, the app downloads `.mp3` or `.wav` from the LaML Recordings URI (follows the 302 to object storage **without** forwarding Basic auth):
+Outbound: `Record=true` on `Calls.create`. Inbound: `<Record>` on the voice webhook (`action` + `recordingStatusCallback` so the Voice URL does not loop). After the recording JSON is `completed`, the app downloads from the **Space** LaML URI (Basic auth `ProjectId:ApiToken` against `https://{space}.signalwire.com/.../Recordings/{Sid}.mp3` or `.wav`, not `api.twilio.com`). SignalWire often returns **HTTP 404 with an empty body** until the file exists; the console retries both extensions for ~90s, follows 302 to object storage **without** forwarding Basic auth to S3, keeps auth on `*.signalwire.com`, and **skips with a message** instead of crashing if media never appears:
 
 - `SignalWire:RecordingFormat` = `mp3` (default) or `wav`
 - `SignalWire:OutputDirectory` = `recordings` (relative to the working directory)
