@@ -8,12 +8,20 @@ import kotlinx.coroutines.launch
 class VoiceFirebaseService : FirebaseMessagingService() {
     override fun onMessageReceived(message: RemoteMessage) {
         val app = application as? OpenLineApp ?: return
-        app.repository.voice.handleRemoteMessage(message.data)
+        val data = message.data
+        if (data.containsKey("twi_message_type")) {
+            app.repository.voice.handleRemoteMessage(data)
+            return
+        }
+        app.repository.handlePushMessage(data)
     }
 
     override fun onNewToken(token: String) {
         val app = application as? OpenLineApp ?: return
         app.repository.voice.onFcmToken(token)
-        app.repository.scope.launch { app.repository.ensureVoice() }
+        app.repository.scope.launch {
+            app.repository.registerFcmToken(token)
+            app.repository.ensureVoice()
+        }
     }
 }

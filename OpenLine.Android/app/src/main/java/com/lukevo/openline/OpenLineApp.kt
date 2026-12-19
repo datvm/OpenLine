@@ -21,7 +21,7 @@ class OpenLineApp : Application() {
         instance = this
         repository = OpenLineRepository(this)
         firebaseReady = startFirebase(repository.session.loadFirebase())
-        if (repository.session.listeningEnabled && repository.session.hasAccess()) {
+        if (repository.session.listeningEnabled && repository.session.hasAccess() && !repository.session.androidWakePush) {
             RingService.start(this)
         }
     }

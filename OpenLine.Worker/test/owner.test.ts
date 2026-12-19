@@ -274,11 +274,12 @@ describe("operator config API", () => {
       twilioAuthTokenSet: true,
       geminiApiKeySet: true,
       signalwireSigningKeySet: false,
+      firebaseServiceAccountJsonSet: false,
       secretKeyConfigured: true,
       unreadableSecrets: [],
     });
     expect(body.sources).toMatchObject({ twilioAuthToken: "env", twilioAccountSid: "env", signalwireApiToken: "unset" });
-    for (const name of ["twilioAuthToken", "twilioApiSecret", "geminiApiKey", "vapidPrivateKey", "signalwireApiToken"]) {
+    for (const name of ["twilioAuthToken", "twilioApiSecret", "geminiApiKey", "vapidPrivateKey", "signalwireApiToken", "firebaseServiceAccountJson"]) {
       expect(body[name]).toBeUndefined();
     }
     const text = JSON.stringify(body);

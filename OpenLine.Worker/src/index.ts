@@ -58,6 +58,7 @@ import {
   type UserRole,
   type UserRow,
 } from "./db";
+import { androidWakePush, fcmEndpoint } from "./fcm";
 import { androidFirebaseClient } from "./firebase-android";
 import {
   loadOperatorState,
@@ -199,6 +200,7 @@ async function mePayload(env: Env, user: UserRow) {
     defaultE164: fallback?.e164 ?? null,
     firebase: androidFirebaseClient(env),
     assistantAvailable: assistantAvailable(env),
+    androidWakePush: androidWakePush(env),
   };
 }
 
@@ -527,11 +529,16 @@ async function handleApi(
       if (client.user_email !== user.email) {
         return json(request, { error: "Forbidden" }, 403);
       }
-      const body = await readJson<{ endpoint?: string; p256dh?: string; auth?: string }>(request);
-      if (!body.endpoint || !body.p256dh || !body.auth) {
+      const body = await readJson<{ endpoint?: string; p256dh?: string; auth?: string; fcmToken?: string }>(request);
+      const fcmToken = typeof body.fcmToken === "string" ? body.fcmToken.trim() : "";
+      let saved = false;
+      if (fcmToken) {
+        saved = await saveClientPush(env.DB, id, fcmEndpoint(fcmToken), "fcm", "fcm", nowIso());
+      } else if (body.endpoint && body.p256dh && body.auth) {
+        saved = await saveClientPush(env.DB, id, body.endpoint, body.p256dh, body.auth, nowIso());
+      } else {
         return json(request, { error: "endpoint, p256dh, and auth are required" }, 400);
       }
-      const saved = await saveClientPush(env.DB, id, body.endpoint, body.p256dh, body.auth, nowIso());
       if (!saved) {
         return json(request, { error: "Not found" }, 404);
       }

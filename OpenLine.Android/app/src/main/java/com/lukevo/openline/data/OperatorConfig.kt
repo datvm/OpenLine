@@ -79,10 +79,18 @@ object OperatorFields {
 
     val androidJson = OperatorField("firebaseGoogleServicesJson", "Android google-services.json", multiline = true)
 
+    val androidServiceAccount = OperatorField(
+        "firebaseServiceAccountJson",
+        "Firebase service-account JSON",
+        secret = true,
+        multiline = true,
+        placeholder = "Paste the same service-account JSON uploaded to Twilio…",
+    )
+
     val assistant = listOf(OperatorField("geminiApiKey", "API key", secret = true))
 
     val all: List<OperatorField> =
-        twilioCredentials + twilioApplication + twilioPushSid + androidJson +
+        twilioCredentials + twilioApplication + twilioPushSid + androidJson + androidServiceAccount +
             signalWireCredentials + signalWireApplication + vapid + assistant
 
     fun credentials(provider: String) = if (provider == "signalwire") signalWireCredentials else twilioCredentials

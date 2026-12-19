@@ -127,8 +127,8 @@ fun AppRoot(repo: OpenLineRepository) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             while (true) {
                 delay(2_500)
-                // RingService already polls while this phone is kept ready for calls.
-                if (!repo.session.listeningEnabled) repo.syncOnce()
+                // RingService already polls while this phone uses the persistent listener.
+                if (!repo.session.listeningEnabled || repo.session.androidWakePush) repo.syncOnce()
             }
         }
     }

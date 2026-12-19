@@ -73,13 +73,19 @@ fun AdminScreen(repo: OpenLineRepository, section: AdminSection, nav: Navigator)
             operator = operator,
             drafts = drafts,
             nav = nav,
-            fields = listOf(OperatorFields.twilioPushSid, OperatorFields.androidJson) + OperatorFields.vapid,
+            fields = listOf(
+                OperatorFields.twilioPushSid,
+                OperatorFields.androidJson,
+                OperatorFields.androidServiceAccount,
+            ) + OperatorFields.vapid,
             savedMessage = "Push settings saved.",
             onSaved = { hydrate(drafts, it) },
         ) {
             OperatorFieldInput(OperatorFields.twilioPushSid, operator, drafts, repo)
             OperatorFieldInput(OperatorFields.androidJson, operator, drafts, repo, placeholder = "Paste Android client configuration JSON…")
             HelpText("Use Android client configuration, not the Firebase service-account JSON.")
+            OperatorFieldInput(OperatorFields.androidServiceAccount, operator, drafts, repo)
+            HelpText("Same Firebase service-account JSON uploaded to Twilio. High-priority FCM wakes the phone so it can ring without a persistent notification.")
             SectionLabel("Web push keys")
             HelpText("VAPID keys the Worker uses to send call and SMS alerts to browsers.")
             OperatorFields.vapid.forEach { OperatorFieldInput(it, operator, drafts, repo) }
@@ -127,6 +133,7 @@ private fun OperatorFieldInput(
             draft = drafts[field.key].orEmpty(),
             onDraft = { drafts[field.key] = it },
             onRemove = { scope.launch { repo.clearOperatorSecret(field.key) } },
+            multiline = field.multiline,
         )
     } else {
         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {

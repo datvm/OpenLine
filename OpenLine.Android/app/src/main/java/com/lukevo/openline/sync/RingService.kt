@@ -38,8 +38,8 @@ class RingService : Service() {
                 startForeground(NOTIFICATION_ID, notification)
             }
         } catch (_: Exception) {
-            stopSelf()
-            return START_NOT_STICKY
+            // Swipe-kill can deny the first startForeground; stay STICKY so Android retries.
+            return START_STICKY
         }
         if (loop?.isActive != true) {
             val repo = (application as OpenLineApp).repository

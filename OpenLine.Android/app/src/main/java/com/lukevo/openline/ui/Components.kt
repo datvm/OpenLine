@@ -564,6 +564,7 @@ fun SecretInput(
     draft: String,
     onDraft: (String) -> Unit,
     onRemove: () -> Unit,
+    multiline: Boolean = false,
 ) {
     val c = Ol.colors
     var mode by remember { mutableStateOf("view") }
@@ -581,6 +582,30 @@ fun SecretInput(
             fromEnv -> Row(boxModifier, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Icon(Icons.Outlined.Lock, contentDescription = null, tint = c.green, modifier = Modifier.size(18.dp))
                 Text("Set by Worker", color = c.muted, fontSize = 13.sp, modifier = Modifier.weight(1f))
+            }
+            mode == "edit" && multiline -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OlTextInput(
+                    value = value,
+                    onValueChange = { value = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    placeholder = "Paste JSON…",
+                    enabled = canSave,
+                    singleLine = false,
+                    minLines = 6,
+                    monospace = true,
+                    contentDescription = "Replacement secret",
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    TextAction("Apply", enabled = canSave && value.isNotBlank(), onClick = {
+                        onDraft(value.trim())
+                        value = ""
+                        mode = "view"
+                    })
+                    TextAction("Cancel", onClick = {
+                        value = ""
+                        mode = "view"
+                    })
+                }
             }
             mode == "edit" -> Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 OlTextInput(

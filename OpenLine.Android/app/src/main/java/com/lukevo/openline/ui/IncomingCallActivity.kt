@@ -3,7 +3,9 @@ package com.lukevo.openline.ui
 import android.Manifest
 import android.content.pm.PackageManager
 import android.content.Intent
+import android.media.AudioManager
 import android.os.Bundle
+import android.view.KeyEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -73,6 +75,7 @@ class IncomingCallActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        volumeControlStream = AudioManager.STREAM_RING
         if (android.os.Build.VERSION.SDK_INT >= 27) {
             setShowWhenLocked(true)
             setTurnScreenOn(true)
@@ -97,6 +100,20 @@ class IncomingCallActivity : ComponentActivity() {
         setIntent(intent)
         applyIntent(intent)
     }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (isVolumeKey(event.keyCode)) {
+            if (event.action == KeyEvent.ACTION_DOWN) IncomingAlerts.silence()
+            return true
+        }
+        return super.dispatchKeyEvent(event)
+    }
+
+    private fun isVolumeKey(keyCode: Int): Boolean =
+        keyCode == KeyEvent.KEYCODE_VOLUME_DOWN ||
+            keyCode == KeyEvent.KEYCODE_VOLUME_UP ||
+            keyCode == KeyEvent.KEYCODE_VOLUME_MUTE ||
+            keyCode == KeyEvent.KEYCODE_MUTE
 
     private fun applyIntent(intent: Intent) {
         val next = intent.getStringExtra(IncomingAlerts.EXTRA_SID).orEmpty()

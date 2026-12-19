@@ -17,6 +17,8 @@ interface __BaseEnv_Env {
 	TWILIO_PUSH_CREDENTIAL_SID?: string;
 	/** Client google-services.json for package com.lukevo.openline. Pasted in Admin Config; not baked into the APK. */
 	FIREBASE_GOOGLE_SERVICES_JSON?: string;
+	/** Firebase service-account JSON (same file uploaded to Twilio Voice push). Sends high-priority FCM to Android. */
+	FIREBASE_SERVICE_ACCOUNT_JSON?: string;
 	TELEPHONY_PROVIDER?: string;
 	SIGNALWIRE_SPACE?: string;
 	SIGNALWIRE_PROJECT_ID?: string;

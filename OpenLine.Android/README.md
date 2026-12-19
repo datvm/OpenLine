@@ -24,7 +24,9 @@ A leftover service token already saved on a phone still works if Access remains 
 
 ## Calls
 
-While "Keep this phone ready for calls" is on, a foreground service polls `/api/sync`. A ringing inbound call is posted to Android Telecom (`ConnectionService`) so it looks like a native phone call (status bar, CallStyle notification, lock screen), then this app answers the Twilio Voice media leg. Enable **Show incoming calls in the phone app** once so the OpenLine phone account is allowed. If Telecom rejects the account, the in-app full-screen incoming UI is the fallback.
+While "Keep this phone ready for calls" is on, incoming household calls arrive as high-priority FCM when an owner has pasted the Firebase **service-account** JSON in Admin Config (same file uploaded to Twilio). Until that is set, a foreground service polls `/api/sync` and shows a persistent "Ready for calls" notification — Android requires that notification for a live poll. A ringing inbound call is posted to Android Telecom (`ConnectionService`) so it looks like a native phone call (status bar, CallStyle notification, lock screen), then this app answers the Twilio Voice media leg. Enable **Show incoming calls in the phone app** once so the OpenLine phone account is allowed. If Telecom rejects the account, the in-app full-screen incoming UI is the fallback.
+
+Volume down (or mute) silences the in-app ringtone the way the system Phone app does. Ringer mode, Do Not Disturb, vibrate-when-ringing, and the default ringtone are honored. OEM "vibrate then ring" is used when that setting is exposed; Android does not give third-party apps the exact system InCall UI unless this app is the default dialer.
 
 Answer does three things, in order:
 
@@ -46,6 +48,7 @@ Do **not** put `google-services.json` in the APK. An owner pastes it in web **Se
 2. In Firebase Project settings → Service accounts, generate a new private key (JSON). That is the FCM v1 credential, **not** `google-services.json`.
 3. In the Twilio console, open **Voice → Manage → Push credentials**, create an **FCM** credential, and upload that service-account JSON. Copy the Credential SID (`CRxxxxxxxx`).
 4. Put the SID in Admin Config as **Push credential SID** (or pin `TWILIO_PUSH_CREDENTIAL_SID` on the Worker). The browser ignores it.
+5. Paste that **same** service-account JSON into Admin Config → Push (or pin `FIREBASE_SERVICE_ACCOUNT_JSON`). The Worker uses it to wake the phone for household incoming. Without it, Android keeps a persistent listener notification. Settings → Force stop still blocks all apps, including Quo, until the user opens the app again.
 
 Allow full-screen intents, the microphone, and unrestricted battery use so a locked phone can ring. The notification and lock-screen Answer actions ask for the microphone before they claim the call.
 

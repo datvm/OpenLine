@@ -1,4 +1,5 @@
 import { listPushClients, type PushClientRow } from "./db";
+import { androidWakePush, fcmTokenFromEndpoint, sendFcmData } from "./fcm";
 
 export type PushKind = "incoming_call" | "sms" | "voicemail" | "agent_message";
 
@@ -264,8 +265,9 @@ function vapidFromEnv(env: Env): Vapid | null {
 
 export async function notifyAll(env: Env, payload: PushPayload, exceptIdentity?: string | null): Promise<void> {
   const vapid = vapidFromEnv(env);
-  if (!vapid) {
-    console.error(JSON.stringify({ message: "web push skipped: missing VAPID secrets" }));
+  const canFcm = androidWakePush(env);
+  if (!vapid && !canFcm) {
+    console.error(JSON.stringify({ message: "push skipped: missing VAPID secrets and Firebase service account" }));
     return;
   }
 
@@ -279,20 +281,36 @@ export async function notifyAll(env: Env, payload: PushPayload, exceptIdentity?:
   } catch (error) {
     console.error(
       JSON.stringify({
-        message: "web push client list failed",
+        message: "push client list failed",
         error: error instanceof Error ? error.message : String(error),
       }),
     );
     return;
   }
 
-  const body = JSON.stringify(pushJson(payload));
+  const filled = pushJson(payload);
+  const body = JSON.stringify(filled);
+  const data = fcmData(filled);
   await Promise.all(
     clients.map(async (client) => {
+      const endpoint = client.push_endpoint as string;
+      const token = fcmTokenFromEndpoint(endpoint);
       try {
+        if (token) {
+          if (!canFcm) {
+            console.error(JSON.stringify({ message: "fcm skipped: missing Firebase service-account JSON" }));
+            return;
+          }
+          await sendFcmData(env, token, data);
+          return;
+        }
+        if (!vapid) {
+          console.error(JSON.stringify({ message: "web push skipped: missing VAPID secrets" }));
+          return;
+        }
         await sendPush(
           {
-            endpoint: client.push_endpoint as string,
+            endpoint,
             keys: {
               p256dh: client.push_p256dh as string,
               auth: client.push_auth as string,
@@ -304,7 +322,7 @@ export async function notifyAll(env: Env, payload: PushPayload, exceptIdentity?:
       } catch (error) {
         console.error(
           JSON.stringify({
-            message: "web push send failed",
+            message: token ? "fcm send failed" : "web push send failed",
             identity: client.identity,
             error: error instanceof Error ? error.message : String(error),
           }),
@@ -312,4 +330,13 @@ export async function notifyAll(env: Env, payload: PushPayload, exceptIdentity?:
       }
     }),
   );
+}
+
+function fcmData(payload: PushPayload): Record<string, string> {
+  const data: Record<string, string> = {};
+  for (const [key, value] of Object.entries(payload)) {
+    if (value == null) continue;
+    data[key] = typeof value === "string" ? value : String(value);
+  }
+  return data;
 }

@@ -89,6 +89,11 @@ class OpenLineApi(
         send("PUT", "api/clients/${enc(id)}/voice-active", mapOf("active" to active), Unit::class.java)
     }
 
+    fun saveFcmToken(id: String, token: String): Boolean {
+        send("PUT", "api/clients/${enc(id)}/push", mapOf("fcmToken" to token), Unit::class.java)
+        return lastError == null
+    }
+
     fun sync(since: String): SyncPayload? =
         get("api/sync?since=${enc(since)}", SyncPayload::class.java)
 

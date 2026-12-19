@@ -16,6 +16,14 @@ class FirebaseClientConfigTest {
         assertTrue(me.firebase.isComplete())
         assertEquals("1:1:android:x", me.firebase?.applicationId)
         assertEquals("123", me.firebase?.gcmSenderId)
+        assertFalse(me.androidWakePush)
+    }
+
+    @Test
+    fun gsonReadsAndroidWakePush() {
+        val json = """{"email":"ada@house.test","androidWakePush":true}"""
+        val me = Gson().fromJson(json, Me::class.java)
+        assertTrue(me.androidWakePush)
     }
 
     @Test

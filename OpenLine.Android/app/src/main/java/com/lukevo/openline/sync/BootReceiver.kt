@@ -7,9 +7,16 @@ import com.lukevo.openline.data.SessionStore
 
 class BootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent?) {
-        if (intent?.action != Intent.ACTION_BOOT_COMPLETED) return
+        val action = intent?.action ?: return
+        if (
+            action != Intent.ACTION_BOOT_COMPLETED &&
+            action != Intent.ACTION_MY_PACKAGE_REPLACED &&
+            action != "android.intent.action.QUICKBOOT_POWERON"
+        ) {
+            return
+        }
         val session = SessionStore(context.applicationContext)
-        if (session.listeningEnabled && session.hasAccess()) {
+        if (session.listeningEnabled && session.hasAccess() && !session.androidWakePush) {
             RingService.start(context.applicationContext)
         }
     }

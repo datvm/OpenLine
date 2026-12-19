@@ -271,7 +271,12 @@ else if (Section == "push")
             <OperatorFieldEditor Field="@AndroidJsonField" Draft="@Draft(AndroidJsonField.Key)" Stored="@SecretIsSet(AndroidJsonField.Key)" FromEnv="@IsFromEnv(AndroidJsonField.Key)" CanSaveSecrets="@(State.Operator?.SecretKeyConfigured == true)" DraftChanged="value => SetDraft(AndroidJsonField.Key, value)" OnClear="() => ClearSecretAsync(AndroidJsonField.Key)" />
             <div class="os-note">
                 <Icon Name="info" />
-                <span>Use the Android client google-services.json for com.lukevo.openline, not the Firebase service-account JSON uploaded to Twilio.</span>
+                <span>Use the Android client google-services.json for com.lukevo.openline. The service-account JSON is a separate secret below.</span>
+            </div>
+            <OperatorFieldEditor Field="@AndroidServiceAccountField" Draft="@Draft(AndroidServiceAccountField.Key)" Stored="@SecretIsSet(AndroidServiceAccountField.Key)" FromEnv="@IsFromEnv(AndroidServiceAccountField.Key)" CanSaveSecrets="@(State.Operator?.SecretKeyConfigured == true)" DraftChanged="value => SetDraft(AndroidServiceAccountField.Key, value)" OnClear="() => ClearSecretAsync(AndroidServiceAccountField.Key)" />
+            <div class="os-note">
+                <Icon Name="info" />
+                <span>Same Firebase service-account JSON uploaded to Twilio Voice push. Lets the Worker send high-priority FCM so Android can ring after a swipe-close without a persistent “Ready for calls” notification.</span>
             </div>
         </div>
     </section>
@@ -362,6 +367,9 @@ else if (Section == "assistant")
     private static readonly OperatorField AndroidJsonField =
         new("firebaseGoogleServicesJson", "FIREBASE_GOOGLE_SERVICES_JSON", "Twilio", "google-services.json", Multiline: true);
 
+    private static readonly OperatorField AndroidServiceAccountField =
+        new("firebaseServiceAccountJson", "FIREBASE_SERVICE_ACCOUNT_JSON", "Twilio", "Firebase service-account JSON", Secret: true, Multiline: true);
+
     private static readonly OperatorField[] VapidFields =
     [
         new("vapidPublicKey", "VAPID_PUBLIC_KEY", "Web push", "VAPID public key"),
@@ -380,6 +388,7 @@ else if (Section == "assistant")
         ..TwilioApplicationFields,
         TwilioPushSidField,
         AndroidJsonField,
+        AndroidServiceAccountField,
         ..SignalWireCredentialFields,
         ..SignalWireApplicationFields,
         ..VapidFields,
@@ -523,7 +532,7 @@ else if (Section == "assistant")
         SubmitOperatorAsync(BuildPatch(VisibleProviderFields, includeProvider: true), loadNumbers: true);
 
     private Task SavePushAsync() =>
-        SubmitOperatorAsync(BuildPatch(VapidFields.Append(TwilioPushSidField).Append(AndroidJsonField)));
+        SubmitOperatorAsync(BuildPatch(VapidFields.Append(TwilioPushSidField).Append(AndroidJsonField).Append(AndroidServiceAccountField)));
 
     private Task SaveAssistantAsync() => SubmitOperatorAsync(BuildPatch(AssistantFields));
 

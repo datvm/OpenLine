@@ -15,6 +15,7 @@ data class Me(
     val provider: String? = null,
     val defaultE164: String? = null,
     val firebase: FirebaseClientConfig? = null,
+    val androidWakePush: Boolean = false,
 ) {
     val owner: Boolean get() = isOwner || role.equals("owner", ignoreCase = true)
 }

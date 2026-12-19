@@ -44,6 +44,11 @@ class SessionStore(context: Context) {
         get() = prefs.getBoolean(KEY_LISTENING, false)
         set(value) = edit { putBoolean(KEY_LISTENING, value) }
 
+    /** Worker can send high-priority FCM, so the always-on poll notification is not required. */
+    var androidWakePush: Boolean
+        get() = prefs.getBoolean(KEY_WAKE_PUSH, false)
+        set(value) = edit { putBoolean(KEY_WAKE_PUSH, value) }
+
     var lastFromE164: String?
         get() = prefs.getString(KEY_FROM, null)
         set(value) = edit { if (value.isNullOrBlank()) remove(KEY_FROM) else putString(KEY_FROM, value) }
@@ -113,6 +118,7 @@ class SessionStore(context: Context) {
         accessClientSecret = ""
         pendingLoginState = ""
         listeningEnabled = false
+        androidWakePush = false
         since = EPOCH
         clearFirebase()
         clearDevice()
@@ -141,6 +147,7 @@ class SessionStore(context: Context) {
         private const val KEY_IDENTITY = "clientIdentity"
         private const val KEY_SINCE = "since"
         private const val KEY_LISTENING = "listening"
+        private const val KEY_WAKE_PUSH = "androidWakePush"
         private const val KEY_FROM = "lastFromE164"
         private const val KEY_FIREBASE_APP_ID = "firebaseApplicationId"
         private const val KEY_FIREBASE_API_KEY = "firebaseApiKey"

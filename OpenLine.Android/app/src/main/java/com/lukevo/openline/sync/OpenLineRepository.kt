@@ -29,6 +29,7 @@ import com.lukevo.openline.data.PhoneFormat
 import com.lukevo.openline.data.SessionStore
 import com.lukevo.openline.data.SmsMessage
 import com.lukevo.openline.data.Voicemail
+import com.google.firebase.messaging.FirebaseMessaging
 import com.lukevo.openline.telecom.TelecomBridge
 import com.lukevo.openline.voice.VoiceController
 import com.lukevo.openline.voice.VoiceUi
@@ -40,8 +41,10 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import java.util.concurrent.atomic.AtomicReference
+import kotlin.coroutines.resume
 
 class OpenLineRepository(private val app: Context) {
     val session = SessionStore(app)
@@ -140,7 +143,43 @@ class OpenLineRepository(private val app: Context) {
 
     private fun applyProfile(profile: Me) {
         _me.value = profile
+        session.androidWakePush = profile.androidWakePush
         OpenLineApp.instance.applyFirebase(profile.firebase)
+        applyListeningService()
+        scope.launch { registerFcmToken() }
+    }
+
+    fun handlePushMessage(data: Map<String, String>) {
+        val sid = data["twilioCallSid"].orEmpty()
+        val from = data["fromE164"]
+        val incoming = session.listeningEnabled && data["type"] == "incoming_call" && sid.isNotBlank()
+        scope.launch {
+            if (incoming) TelecomBridge.showIncoming(app, sid, from)
+            withContext(Dispatchers.IO) { syncOnce() }
+        }
+    }
+
+    suspend fun registerFcmToken(token: String? = null) {
+        if (!session.hasAccess()) return
+        val id = session.clientId ?: return
+        if (!OpenLineApp.instance.firebaseReady) return
+        val fcm = token?.takeIf { it.isNotBlank() } ?: fetchFcmToken() ?: return
+        withContext(Dispatchers.IO) { api.saveFcmToken(id, fcm) }
+    }
+
+    private suspend fun fetchFcmToken(): String? = suspendCancellableCoroutine { cont ->
+        FirebaseMessaging.getInstance().token.addOnCompleteListener { task ->
+            if (!cont.isActive) return@addOnCompleteListener
+            cont.resume(if (task.isSuccessful) task.result else null)
+        }
+    }
+
+    fun applyListeningService() {
+        if (session.listeningEnabled && session.hasAccess() && !session.androidWakePush) {
+            RingService.start(app)
+        } else {
+            RingService.stop(app)
+        }
     }
 
     fun beginPasskeyLogin(context: Context, baseUrl: String): Boolean {
@@ -235,7 +274,8 @@ class OpenLineRepository(private val app: Context) {
                     session.clientIdentity = created.identity
                 }
                 session.listeningEnabled = true
-                RingService.start(app)
+                applyListeningService()
+                registerFcmToken()
                 ensureVoice()
                 loadDevices()
                 loadNumbers()
@@ -256,8 +296,11 @@ class OpenLineRepository(private val app: Context) {
     fun setListening(enabled: Boolean) {
         session.listeningEnabled = enabled
         if (enabled && session.hasAccess()) {
-            RingService.start(app)
-            scope.launch { ensureVoice() }
+            applyListeningService()
+            scope.launch {
+                registerFcmToken()
+                ensureVoice()
+            }
         } else {
             RingService.stop(app)
             scope.launch(Dispatchers.IO) {

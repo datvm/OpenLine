@@ -117,6 +117,7 @@ describe("operator google-services.json", () => {
     const me = await worker.fetch(jsonRequest("/api/me", "GET"), env, ada);
     expect(await me.json()).toMatchObject({
       email: "ada@house.test",
+      androidWakePush: false,
       firebase: {
         applicationId: "1:123456789012:android:phone",
         apiKey: "AIzaSyOpenLine",
@@ -124,6 +125,43 @@ describe("operator google-services.json", () => {
         gcmSenderId: "123456789012",
       },
     });
+  });
+
+  it("sets androidWakePush after the Firebase service-account JSON is stored", async () => {
+    const env = bareEnv(createMemoryD1());
+    const ada = accessCtx("ada@house.test");
+    await worker.fetch(jsonRequest("/api/me", "GET"), env, ada);
+    const saved = await worker.fetch(
+      jsonRequest("/api/operator", "PUT", {
+        firebaseServiceAccountJson: JSON.stringify({
+          type: "service_account",
+          project_id: "openline-test",
+          private_key: "-----BEGIN PRIVATE KEY-----\nMIIE\n-----END PRIVATE KEY-----\n",
+          client_email: "firebase-adminsdk@openline-test.iam.gserviceaccount.com",
+        }),
+      }),
+      env,
+      ada,
+    );
+    expect(saved.status).toBe(200);
+    expect(await saved.json()).toMatchObject({ firebaseServiceAccountJsonSet: true });
+    const me = await worker.fetch(jsonRequest("/api/me", "GET"), env, ada);
+    expect(await me.json()).toMatchObject({ androidWakePush: true });
+  });
+
+  it("stores an FCM device token on PUT /api/clients/:id/push", async () => {
+    const env = bareEnv(createMemoryD1());
+    const ada = accessCtx("ada@house.test");
+    await worker.fetch(jsonRequest("/api/me", "GET"), env, ada);
+    const created = await worker.fetch(jsonRequest("/api/clients", "POST", { label: "Android" }), env, ada);
+    expect(created.status).toBe(201);
+    const client = (await created.json()) as { id: string };
+    const saved = await worker.fetch(
+      jsonRequest(`/api/clients/${client.id}/push`, "PUT", { fcmToken: "APA91device" }),
+      env,
+      ada,
+    );
+    expect(saved.status).toBe(204);
   });
 
   it("rejects a google-services.json without the Android package", async () => {

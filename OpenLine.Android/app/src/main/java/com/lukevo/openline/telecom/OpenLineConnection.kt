@@ -32,6 +32,10 @@ class OpenLineConnection(
         IncomingAlerts.show(OpenLineApp.instance, sid, from, telecom = true)
     }
 
+    override fun onSilence() {
+        IncomingAlerts.silence()
+    }
+
     override fun onAnswer() {
         setActive()
         OpenLineApp.instance.repository.answerFromTelecom(sid)

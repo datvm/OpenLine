@@ -1,4 +1,5 @@
 import { isE164, nowIso } from "./db";
+import { parseServiceAccountJson } from "./fcm";
 import { parseGoogleServicesJson } from "./firebase-android";
 
 const FIELDS = {
@@ -12,6 +13,7 @@ const FIELDS = {
   twilioPublicOrigin: { env: "TWILIO_PUBLIC_ORIGIN", secret: false },
   twilioPushCredentialSid: { env: "TWILIO_PUSH_CREDENTIAL_SID", secret: false },
   firebaseGoogleServicesJson: { env: "FIREBASE_GOOGLE_SERVICES_JSON", secret: false },
+  firebaseServiceAccountJson: { env: "FIREBASE_SERVICE_ACCOUNT_JSON", secret: true },
   signalwireSpace: { env: "SIGNALWIRE_SPACE", secret: false },
   signalwireProjectId: { env: "SIGNALWIRE_PROJECT_ID", secret: false },
   signalwireApiToken: { env: "SIGNALWIRE_API_TOKEN", secret: true },
@@ -41,7 +43,9 @@ function isOperatorField(value: string): value is OperatorField {
 }
 
 function fieldMaxLen(field: OperatorField): number {
-  return field === "firebaseGoogleServicesJson" ? OPERATOR_JSON_MAX_LEN : OPERATOR_VALUE_MAX_LEN;
+  return field === "firebaseGoogleServicesJson" || field === "firebaseServiceAccountJson"
+    ? OPERATOR_JSON_MAX_LEN
+    : OPERATOR_VALUE_MAX_LEN;
 }
 
 /** Webhooks hit D1 for config at most this often per isolate. Other isolates see a save within this window. */
@@ -380,6 +384,14 @@ export function planOperatorWrites(patch: OperatorPatch): { ok: true; writes: Op
       }
       case "firebaseGoogleServicesJson": {
         const parsed = parseGoogleServicesJson(value);
+        if (!parsed.ok) {
+          return parsed;
+        }
+        writes.set(field, value);
+        break;
+      }
+      case "firebaseServiceAccountJson": {
+        const parsed = parseServiceAccountJson(value);
         if (!parsed.ok) {
           return parsed;
         }

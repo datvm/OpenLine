@@ -240,7 +240,12 @@ fun ThisPhoneScreen(repo: OpenLineRepository, nav: Navigator) {
                 listening = it
                 repo.setListening(it)
             },
-            description = if (voice.registered) "Registered for calls." else "Rings with the household while OpenLine runs in the background.",
+            description = when {
+                !listening -> "Turn on to ring incoming household calls on this phone."
+                repo.session.androidWakePush -> "Incoming calls wake this phone. No persistent notification."
+                voice.registered -> "Registered for calls. A persistent notification keeps OpenLine listening until an owner pastes the Firebase service-account JSON."
+                else -> "Shows a persistent notification so OpenLine can poll while the screen is off."
+            },
         )
         if (me?.provider.equals("signalwire", ignoreCase = true)) {
             InfoNote("This Android build cannot take or place SignalWire audio. Household ring, SMS, End, and Voicemail still work. Answer and Call from the web client.")
