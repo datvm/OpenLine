@@ -1,3 +1,5 @@
 <Solution>
   <Project Path="OpenLine.WebClient/OpenLine.WebClient.csproj" />
+  <Project Path="OpenLine.TwilioTestCall/OpenLine.TwilioTestCall.csproj" />
+  <Project Path="OpenLine.SignalWireTestCall/OpenLine.SignalWireTestCall.csproj" />
 </Solution>

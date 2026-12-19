@@ -445,6 +445,7 @@ OpenLine.Android/**/.cxx/
 
 DesignArtifacts/
 
-# Twilio test-call recordings
+# Twilio / SignalWire test-call recordings
 recordings/
 OpenLine.TwilioTestCall/recordings/
+OpenLine.SignalWireTestCall/recordings/
