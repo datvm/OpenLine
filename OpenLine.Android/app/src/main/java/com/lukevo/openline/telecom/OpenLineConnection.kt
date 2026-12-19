@@ -35,6 +35,8 @@ class OpenLineConnection(
     override fun onAnswer() {
         setActive()
         OpenLineApp.instance.repository.answerFromTelecom(sid)
+        val app = OpenLineApp.instance
+        runCatching { app.startActivity(IncomingAlerts.activityIntent(app, sid, from, null)) }
     }
 
     override fun onReject() {

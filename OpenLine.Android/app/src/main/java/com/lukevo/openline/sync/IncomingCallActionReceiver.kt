@@ -6,11 +6,13 @@ import android.content.Intent
 import com.lukevo.openline.OpenLineApp
 import kotlinx.coroutines.launch
 
-/** Runs banner Answer / Decline / Voicemail without waiting for IncomingCallActivity. */
+/**
+ * Runs banner Decline / Voicemail without waiting for IncomingCallActivity.
+ * Answer is an activity PendingIntent instead: the phone must be in the foreground to capture the mic.
+ */
 class IncomingCallActionReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val sid = intent.getStringExtra(IncomingAlerts.EXTRA_SID).orEmpty()
-        val from = intent.getStringExtra(IncomingAlerts.EXTRA_FROM)
         val auto = intent.getStringExtra(IncomingAlerts.EXTRA_AUTO) ?: return
         if (sid.isBlank()) return
         val pending = goAsync()
@@ -18,16 +20,12 @@ class IncomingCallActionReceiver : BroadcastReceiver() {
         app.repository.scope.launch {
             try {
                 when (auto) {
-                    "answer" -> app.repository.answer(sid)
                     "decline" -> app.repository.decline(sid)
                     "voicemail" -> app.repository.sendToVoicemail(sid)
                 }
             } finally {
                 pending.finish()
             }
-        }
-        if (auto == "answer") {
-            runCatching { context.startActivity(IncomingAlerts.activityIntent(context, sid, from, null)) }
         }
     }
 }
