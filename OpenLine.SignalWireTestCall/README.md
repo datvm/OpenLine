@@ -1,10 +1,26 @@
 # OpenLine SignalWire test call
 
-Small .NET console: place a **real PSTN inbound** from a **SignalWire** DID into a **Twilio** OpenLine household DID, play an MP3 on the caller leg, and save SignalWire’s recording as a local `.mp3` or `.wav`.
+Small .NET console with two modes:
 
-It only calls SignalWire Compatibility (LaML) `POST /Calls.json`. It does **not** change a number’s Voice URL on SignalWire or Twilio. OpenLine inbound still hits the existing Twilio webhooks (`/twilio/voice/incoming`). Do not re-point household Twilio DIDs, and do not attach a SignalWire test Resource / Click to Test / SIP endpoint as the inbound handler on any OpenLine number.
+| Mode | What it does |
+| --- | --- |
+| **Outbound** (default) | `Calls.create` **from** a SignalWire DID **to** a Twilio OpenLine household DID. Play an MP3 on the caller leg; save SignalWire’s recording. |
+| **Inbound** (`inbound`) | Listen on the SignalWire DID. When a call arrives, answer (parked, not realtime OpenLine), record, save `.mp3` / `.wav`. |
 
-`From` must be a purchased or verified SignalWire caller ID. `To` is a Twilio household DID (`+14314444467` or `+14314444627`). They must differ, and they are on **different carriers** — that is the point.
+Outbound only calls SignalWire Compatibility (LaML) `POST /Calls.json`. It does **not** change a number’s Voice URL. OpenLine inbound still hits the existing Twilio webhooks (`/twilio/voice/incoming`).
+
+Inbound **does** temporarily point the **SignalWire** number’s Voice URL at a local HTTP webhook (cloudflared quick tunnel). It restores that Voice URL on exit when the original handler was LaML (`laml_webhooks` or `laml_application`).
+
+## Do not retarget Twilio household DIDs
+
+**Never** change Voice URL / “A call comes in” on:
+
+- `+14314444467`
+- `+14314444627`
+
+Those stay on OpenLine (`/twilio/voice/incoming`). This console refuses to update a number whose E.164 matches either DID. Inbound retarget is SignalWire `From` only.
+
+Do not attach a SignalWire test Resource / Click to Test / SIP endpoint as the inbound handler on any OpenLine Twilio number.
 
 ## Setup
 
@@ -19,13 +35,18 @@ dotnet user-secrets set "SignalWire:From" "+1XXXXXXXXXX"
 dotnet user-secrets set "SignalWire:To" "+14314444467"
 ```
 
-`SpaceUrl` can be the Space origin (`https://YOURSPACE.signalwire.com`) or host (`YOURSPACE.signalwire.com`). If you prefer just the subdomain, set `SignalWire:Space` instead (`YOURSPACE`) and leave `SpaceUrl` empty. Dashboard: **API** → Project ID + API token (Basic auth). The token needs the **Calling** scope; downloading recordings also needs **Management** if the project protects recording media URLs.
+`SpaceUrl` can be the Space origin (`https://YOURSPACE.signalwire.com`) or host (`YOURSPACE.signalwire.com`). If you prefer just the subdomain, set `SignalWire:Space` instead (`YOURSPACE`) and leave `SpaceUrl` empty. Dashboard: **API** → Project ID + API token (Basic auth).
 
-`From` = your verified SignalWire number. `To` = the OpenLine Twilio DID that should ring, for example `+14314444467` or `+14314444627`.
+`From` = your purchased SignalWire DID. `To` = a Twilio household DID for **outbound** only (`+14314444467` or `+14314444627`). They must differ.
 
-Non-secret defaults live in `appsettings.json` (Play URL, recording format). User secrets override the same keys. Do not put real tokens in git.
+Token scopes:
 
-## Run
+- **Calling** — place outbound calls; download recordings may also need **Management**
+- **Numbers** — inbound mode, so the app can GET/POST `IncomingPhoneNumbers` (retarget + restore)
+
+Non-secret defaults live in `appsettings.json`. User secrets override the same keys. Do not put real tokens in git.
+
+## Outbound (SW → Twilio)
 
 Register OpenLine (web or Android, mic allowed) against the **Twilio** household. Then:
 
@@ -35,11 +56,51 @@ dotnet run --project OpenLine.SignalWireTestCall
 
 Or from this folder: `dotnet run`. Press Enter to place the call (or `dotnet run --project OpenLine.SignalWireTestCall -- --yes`). Answer on OpenLine, hang up when done. The recording is written under `recordings/` (cwd), e.g. `recordings/{sid}.mp3`.
 
-This session does not place a live call for you — set secrets locally and run it yourself.
+This does not change Voice URLs. Default Play is Twilio’s public demo MP3. Local file: `PlayPath` + `cloudflared` on PATH, or `PublicBaseUrl`.
 
-## MP3 to play
+## Inbound (call the SignalWire DID)
 
-Default `SignalWire:PlayUrl` is Twilio’s public demo clip (`http://demo.twilio.com/docs/classic.mp3`). That needs no local hosting. SignalWire fetches it for `<Play>`.
+Same secrets. `From` is the SignalWire number that should ring. `To` is unused. `cloudflared` on PATH (or `SignalWire:PublicBaseUrl` if you already have a tunnel to this process).
+
+```bash
+dotnet run --project OpenLine.SignalWireTestCall -- inbound
+```
+
+Skip the confirm: `-- inbound --yes`.
+
+What happens:
+
+1. Serves a webhook on `127.0.0.1` and opens a cloudflared quick tunnel (`*.trycloudflare.com`).
+2. Looks up `IncomingPhoneNumbers` for `SignalWire:From`. Refuses if that number is `+14314444467` or `+14314444627`.
+3. If the current `call_handler` is LaML (`laml_webhooks` / `laml_application`), POSTs `VoiceUrl` to `{tunnel}/voice` and clears `VoiceApplicationSid` so the webhook is used.
+4. You call the SignalWire DID (see below). The webhook answers with a short Say (or one Play if `PlayPath` is set), then `<Record>` until hangup or `InboundMaxLengthSeconds` (default 360). Recording downloads like outbound.
+5. Ctrl+C restores the saved Voice URL / Voice Application SID.
+
+If restore cannot be guaranteed (`call_handler` is something other than LaML), the app refuses unless you pass `--retarget-anyway`. `--no-retarget` skips the API change: print the webhook URL and set Voice URL in the SignalWire dashboard yourself, then restore it yourself.
+
+On start it prints the saved Voice URL so you can restore by hand if the process is killed. Dashboard: **Phone Numbers** → the SignalWire DID → Voice webhook. Or LaML `POST IncomingPhoneNumbers/{Sid}.json`.
+
+### How to call the SignalWire DID
+
+While inbound mode is running:
+
+1. **Cell** — dial the SignalWire number (`SignalWire:From`).
+2. **TwilioTestCall** — place a Twilio PSTN call **to** the SignalWire DID **from** a household Twilio DID (OpenLine Voice URLs on those Twilio numbers stay put; this is only `Calls.create` From/To):
+
+```bash
+cd OpenLine.TwilioTestCall
+dotnet user-secrets set "Twilio:From" "+14314444467"
+dotnet user-secrets set "Twilio:To" "+1XXXXXXXXXX"
+dotnet run --project OpenLine.TwilioTestCall
+```
+
+`Twilio:To` is the SignalWire DID. `Twilio:From` is `+14314444467` or `+14314444627`. Do **not** point either Twilio DID’s Voice URL at this webhook.
+
+This is a parked listen/record test, not OpenLine answering on SignalWire.
+
+## MP3 to play (outbound, and optional inbound PlayPath)
+
+Default `SignalWire:PlayUrl` is Twilio’s public demo clip (`http://demo.twilio.com/docs/classic.mp3`). Outbound uses that for `<Play>`. Inbound answers with `<Say>` unless `PlayPath` is set (then it plays that file once before `<Record>`).
 
 | You have | Config |
 | --- | --- |
@@ -50,18 +111,18 @@ For a **local file**, SignalWire still has to fetch it over the public internet.
 
 1. **cloudflared on PATH** — the app serves the file on `127.0.0.1` and runs `cloudflared tunnel --url` (quick tunnel, `*.trycloudflare.com`). No account config.
 2. **Your own tunnel** — start ngrok / VS Dev Tunnels / cloudflared yourself, then `dotnet user-secrets set "SignalWire:PublicBaseUrl" "https://your-tunnel"`.
-3. **Skip local hosting** — put an already-public HTTPS URL in `SignalWire:PlayUrl` (Twilio Assets, GitHub raw, etc.) and leave `PlayPath` empty.
+3. **Skip local hosting** (outbound) — put an already-public HTTPS URL in `SignalWire:PlayUrl` and leave `PlayPath` empty.
 
-TwiML is inline (`Twiml=` on `Calls.create`), so you do not need a cXML Bin or a webhook for Play. `PlayLoop` default `0` repeats the clip until hangup so the caller leg stays up while OpenLine rings.
+Outbound TwiML is inline (`Twiml=` on `Calls.create`). `PlayLoop` default `0` repeats the clip until hangup so the caller leg stays up while OpenLine rings.
 
 ## Recording
 
-`Record=true` on the REST call. After the call completes, the app polls `Calls/{sid}/Recordings.json` and downloads `.mp3` or `.wav` from the LaML Recordings URI (follows the 302 to object storage **without** forwarding Basic auth):
+Outbound: `Record=true` on `Calls.create`. Inbound: `<Record>` on the voice webhook (`action` + `recordingStatusCallback` so the Voice URL does not loop). After the recording is ready, the app downloads `.mp3` or `.wav` from the LaML Recordings URI (follows the 302 to object storage **without** forwarding Basic auth):
 
 - `SignalWire:RecordingFormat` = `mp3` (default) or `wav`
 - `SignalWire:OutputDirectory` = `recordings` (relative to the working directory)
-
-No recording webhook, so no extra public URL for that part.
+- `SignalWire:InboundMaxLengthSeconds` = max inbound recording (default `360`)
+- `SignalWire:RecordTimeoutSeconds` = silence that ends inbound `<Record>` (default `360`, i.e. until hangup / max length)
 
 ## Config keys
 
@@ -71,15 +132,19 @@ No recording webhook, so no extra public URL for that part.
 | `SignalWire:Space` | user-secrets | Subdomain only, e.g. `YOURSPACE`. Used if `SpaceUrl` is empty. |
 | `SignalWire:ProjectId` | user-secrets | Compatibility AccountSid / Project ID |
 | `SignalWire:ApiToken` | user-secrets | REST Basic password |
-| `SignalWire:From` | user-secrets | Verified SignalWire DID |
-| `SignalWire:To` | user-secrets | OpenLine Twilio DID to ring (`+14314444467` or `+14314444627`) |
-| `SignalWire:PlayUrl` | appsettings | Public media URL |
+| `SignalWire:From` | user-secrets | SignalWire DID (outbound From; inbound listen number) |
+| `SignalWire:To` | user-secrets | Outbound only: OpenLine Twilio DID (`+14314444467` or `+14314444627`) |
+| `SignalWire:PlayUrl` | appsettings | Public media URL (outbound) |
 | `SignalWire:PlayPath` | secrets / appsettings | Optional local mp3/wav |
-| `SignalWire:PublicBaseUrl` | secrets / appsettings | Optional tunnel origin if you host PlayPath yourself |
+| `SignalWire:PublicBaseUrl` | secrets / appsettings | Optional tunnel origin if you host PlayPath / inbound webhook yourself |
 | `SignalWire:RecordingFormat` | appsettings | `mp3` or `wav` |
 | `SignalWire:OutputDirectory` | appsettings | Default `recordings` |
-| `SignalWire:RingTimeoutSeconds` | appsettings | LaML `Timeout` (ring) |
-| `SignalWire:PlayLoop` | appsettings | `0` = forever |
+| `SignalWire:RingTimeoutSeconds` | appsettings | LaML `Timeout` (outbound ring) |
+| `SignalWire:PlayLoop` | appsettings | Outbound `0` = forever |
+| `SignalWire:InboundMaxLengthSeconds` | appsettings | Inbound `<Record>` maxLength |
+| `SignalWire:RecordTimeoutSeconds` | appsettings | Inbound `<Record>` silence timeout |
+
+Flags: `--yes` / `-y`, `inbound` / `--inbound` / `--listen`, `--no-retarget`, `--retarget-anyway`, `--help`.
 
 REST base used by this console:
 
