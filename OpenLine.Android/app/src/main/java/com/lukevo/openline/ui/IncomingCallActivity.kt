@@ -38,7 +38,9 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -65,20 +67,25 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 class IncomingCallActivity : ComponentActivity() {
+    private val sid = mutableStateOf("")
+    private val from = mutableStateOf<String?>(null)
+    private val answerRequest = mutableIntStateOf(0)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         if (android.os.Build.VERSION.SDK_INT >= 27) {
             setShowWhenLocked(true)
             setTurnScreenOn(true)
         }
-        applyAuto(intent)
+        applyIntent(intent)
         val repository = (application as OpenLineApp).repository
         setContent {
             OpenLineTheme {
                 IncomingScreen(
                     repository = repository,
-                    sid = intent.getStringExtra(IncomingAlerts.EXTRA_SID).orEmpty(),
-                    from = intent.getStringExtra(IncomingAlerts.EXTRA_FROM),
+                    sid = sid.value,
+                    from = from.value,
+                    answerRequest = answerRequest.intValue,
                     onClose = { finish() },
                 )
             }
@@ -88,20 +95,26 @@ class IncomingCallActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        applyAuto(intent)
+        applyIntent(intent)
     }
 
-    private fun applyAuto(intent: Intent) {
+    private fun applyIntent(intent: Intent) {
+        val next = intent.getStringExtra(IncomingAlerts.EXTRA_SID).orEmpty()
+        if (next.isNotBlank()) {
+            sid.value = next
+            from.value = intent.getStringExtra(IncomingAlerts.EXTRA_FROM)
+        }
         val auto = intent.getStringExtra(IncomingAlerts.EXTRA_AUTO) ?: return
-        val sid = intent.getStringExtra(IncomingAlerts.EXTRA_SID).orEmpty()
         intent.removeExtra(IncomingAlerts.EXTRA_AUTO)
-        if (sid.isBlank()) return
-        val repository = (application as OpenLineApp).repository
-        repository.scope.launch {
-            when (auto) {
-                "answer" -> repository.answer(sid)
-                "decline" -> repository.decline(sid)
-                "voicemail" -> repository.sendToVoicemail(sid)
+        if (sid.value.isBlank()) return
+        when (auto) {
+            "answer" -> answerRequest.intValue += 1
+            "decline", "voicemail" -> {
+                val repository = (application as OpenLineApp).repository
+                val target = sid.value
+                repository.scope.launch {
+                    if (auto == "decline") repository.decline(target) else repository.sendToVoicemail(target)
+                }
             }
         }
     }
@@ -112,6 +125,7 @@ private fun IncomingScreen(
     repository: OpenLineRepository,
     sid: String,
     from: String?,
+    answerRequest: Int,
     onClose: () -> Unit,
 ) {
     val incoming by repository.incoming.collectAsStateWithLifecycle()
@@ -132,6 +146,10 @@ private fun IncomingScreen(
     val answer: () -> Unit = {
         val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
         if (granted) scope.launch { repository.answer(sid) } else mic.launch(Manifest.permission.RECORD_AUDIO)
+    }
+
+    LaunchedEffect(answerRequest) {
+        if (answerRequest > 0 && sid.isNotBlank()) answer()
     }
 
     LaunchedEffect(voice.connected) {

@@ -61,6 +61,7 @@ class TwilioVoiceMedia(
                     error = null,
                 ),
             )
+            setSpeaker(currentUi().speaker)
         }
 
         override fun onReconnecting(call: Call, callException: CallException) {
@@ -243,7 +244,7 @@ class TwilioVoiceMedia(
         val accept = Runnable {
             try {
                 activeCall = invite.accept(app, callListener)
-                publish(currentUi().copy(calling = true, peer = displayFrom(invite.from)))
+                publish(currentUi().copy(calling = true, muted = false, peer = displayFrom(invite.from)))
             } catch (error: SecurityException) {
                 publish(currentUi().copy(error = "Microphone permission is required."))
             }

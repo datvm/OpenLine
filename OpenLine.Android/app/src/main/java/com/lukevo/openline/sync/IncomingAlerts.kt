@@ -51,13 +51,13 @@ object IncomingAlerts {
                 NotificationCompat.CallStyle.forIncomingCall(
                     caller,
                     actionPending(app, sid, from, "decline", 3),
-                    actionPending(app, sid, from, "answer", 2),
+                    pending(app, sid, from, "answer", 2),
                 ),
             )
             builder.addAction(0, "Voicemail", actionPending(app, sid, from, "voicemail", 4))
         } else {
             builder
-                .addAction(0, "Answer", actionPending(app, sid, from, "answer", 2))
+                .addAction(0, "Answer", pending(app, sid, from, "answer", 2))
                 .addAction(0, "End", actionPending(app, sid, from, "decline", 3))
                 .addAction(0, "Voicemail", actionPending(app, sid, from, "voicemail", 4))
         }
