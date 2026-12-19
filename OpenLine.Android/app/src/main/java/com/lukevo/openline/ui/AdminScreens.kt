@@ -82,10 +82,12 @@ fun AdminScreen(repo: OpenLineRepository, section: AdminSection, nav: Navigator)
             onSaved = { hydrate(drafts, it) },
         ) {
             OperatorFieldInput(OperatorFields.twilioPushSid, operator, drafts, repo)
+            SectionLabel("Android google-services.json")
             OperatorFieldInput(OperatorFields.androidJson, operator, drafts, repo, placeholder = "Paste Android client configuration JSON…")
-            HelpText("Use Android client configuration, not the Firebase service-account JSON.")
+            HelpText("Client google-services.json for package com.lukevo.openline. Not the Firebase service-account private key.")
+            SectionLabel("Android incoming wake")
             OperatorFieldInput(OperatorFields.androidServiceAccount, operator, drafts, repo)
-            HelpText("Same Firebase service-account JSON uploaded to Twilio. High-priority FCM wakes the phone so it can ring without a persistent notification.")
+            HelpText("Paste the Firebase service-account JSON (type: service_account), the same private-key file uploaded to Twilio Voice push. High-priority FCM wakes the phone so it can ring without a persistent notification.")
             SectionLabel("Web push keys")
             HelpText("VAPID keys the Worker uses to send call and SMS alerts to browsers.")
             OperatorFields.vapid.forEach { OperatorFieldInput(it, operator, drafts, repo) }

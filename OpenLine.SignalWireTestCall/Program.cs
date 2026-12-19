@@ -8,6 +8,12 @@ using System.Text.Json;
 using System.Text.RegularExpressions;
 using Microsoft.Extensions.Configuration;
 
+#if DEBUG
+
+//args = [ "--", "inbound" ];
+
+#endif
+
 if (HasFlag(args, "--help", "-h", "help"))
 {
     PrintHelp();

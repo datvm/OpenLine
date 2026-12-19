@@ -266,17 +266,24 @@ else if (Section == "push")
     </section>
 
     <section class="os-section">
-        <div class="os-sectionhead"><h3>Android configuration</h3></div>
+        <div class="os-sectionhead"><h3>Android google-services.json</h3></div>
         <div class="os-sectionbody">
             <OperatorFieldEditor Field="@AndroidJsonField" Draft="@Draft(AndroidJsonField.Key)" Stored="@SecretIsSet(AndroidJsonField.Key)" FromEnv="@IsFromEnv(AndroidJsonField.Key)" CanSaveSecrets="@(State.Operator?.SecretKeyConfigured == true)" DraftChanged="value => SetDraft(AndroidJsonField.Key, value)" OnClear="() => ClearSecretAsync(AndroidJsonField.Key)" />
             <div class="os-note">
                 <Icon Name="info" />
-                <span>Use the Android client google-services.json for com.lukevo.openline. The service-account JSON is a separate secret below.</span>
+                <span>Client google-services.json for package com.lukevo.openline. This is not the Firebase service-account private key.</span>
             </div>
+        </div>
+    </section>
+
+    <section class="os-section">
+        <div class="os-sectionhead"><h3>Android incoming wake</h3></div>
+        <div class="os-sectionbody">
+            <p class="os-help" style="margin-bottom: 14px;">Paste the Firebase <strong>service-account</strong> JSON (<code>"type": "service_account"</code>), the same private-key file already uploaded to Twilio Voice push credentials. This is not google-services.json.</p>
             <OperatorFieldEditor Field="@AndroidServiceAccountField" Draft="@Draft(AndroidServiceAccountField.Key)" Stored="@SecretIsSet(AndroidServiceAccountField.Key)" FromEnv="@IsFromEnv(AndroidServiceAccountField.Key)" CanSaveSecrets="@(State.Operator?.SecretKeyConfigured == true)" DraftChanged="value => SetDraft(AndroidServiceAccountField.Key, value)" OnClear="() => ClearSecretAsync(AndroidServiceAccountField.Key)" />
             <div class="os-note">
                 <Icon Name="info" />
-                <span>Same Firebase service-account JSON uploaded to Twilio Voice push. Lets the Worker send high-priority FCM so Android can ring after a swipe-close without a persistent “Ready for calls” notification.</span>
+                <span>Lets the Worker send high-priority FCM so Android can ring after a swipe-close without a persistent “Ready for calls” notification.</span>
             </div>
         </div>
     </section>
@@ -368,7 +375,7 @@ else if (Section == "assistant")
         new("firebaseGoogleServicesJson", "FIREBASE_GOOGLE_SERVICES_JSON", "Twilio", "google-services.json", Multiline: true);
 
     private static readonly OperatorField AndroidServiceAccountField =
-        new("firebaseServiceAccountJson", "FIREBASE_SERVICE_ACCOUNT_JSON", "Twilio", "Firebase service-account JSON", Secret: true, Multiline: true);
+        new("firebaseServiceAccountJson", "FIREBASE_SERVICE_ACCOUNT_JSON", "Twilio", "Firebase service-account JSON", Secret: true, Multiline: true, Placeholder: "{\"type\":\"service_account\", ...}");
 
     private static readonly OperatorField[] VapidFields =
     [

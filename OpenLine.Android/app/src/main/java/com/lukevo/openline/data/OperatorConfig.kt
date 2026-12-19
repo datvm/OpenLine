@@ -84,7 +84,7 @@ object OperatorFields {
         "Firebase service-account JSON",
         secret = true,
         multiline = true,
-        placeholder = "Paste the same service-account JSON uploaded to Twilio…",
+        placeholder = "{\"type\":\"service_account\", ...}",
     )
 
     val assistant = listOf(OperatorField("geminiApiKey", "API key", secret = true))
