@@ -41,6 +41,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import java.util.concurrent.atomic.AtomicReference
 
 class OpenLineRepository(private val app: Context) {
     val session = SessionStore(app)
@@ -78,6 +79,7 @@ class OpenLineRepository(private val app: Context) {
     private val _operator = MutableStateFlow<OperatorConfig?>(null)
     private val readInFlight = mutableSetOf<String>()
     private val readBackoffUntil = mutableMapOf<String, Long>()
+    private val answeringSid = AtomicReference<String?>(null)
 
     val me: StateFlow<Me?> = _me
     val callList: StateFlow<List<HouseholdCall>> = _callList
@@ -312,6 +314,14 @@ class OpenLineRepository(private val app: Context) {
             _banner.value = "This phone cannot take SignalWire audio. Answer from the web client."
             return@withContext
         }
+        if (answeringSid.get() == sid || _claimedSid.value == sid || voice.ui.value.connected) {
+            voice.armAutoAccept()
+            return@withContext
+        }
+        if (!answeringSid.compareAndSet(null, sid)) {
+            voice.armAutoAccept()
+            return@withContext
+        }
         _busy.value = true
         _banner.value = null
         try {
@@ -349,6 +359,7 @@ class OpenLineRepository(private val app: Context) {
                 }
             }
         } finally {
+            answeringSid.compareAndSet(sid, null)
             _busy.value = false
         }
     }

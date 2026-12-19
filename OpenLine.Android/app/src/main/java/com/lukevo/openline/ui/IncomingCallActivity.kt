@@ -2,6 +2,7 @@ package com.lukevo.openline.ui
 
 import android.Manifest
 import android.content.pm.PackageManager
+import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -70,6 +71,7 @@ class IncomingCallActivity : ComponentActivity() {
             setShowWhenLocked(true)
             setTurnScreenOn(true)
         }
+        applyAuto(intent)
         val repository = (application as OpenLineApp).repository
         setContent {
             OpenLineTheme {
@@ -77,9 +79,29 @@ class IncomingCallActivity : ComponentActivity() {
                     repository = repository,
                     sid = intent.getStringExtra(IncomingAlerts.EXTRA_SID).orEmpty(),
                     from = intent.getStringExtra(IncomingAlerts.EXTRA_FROM),
-                    initialAuto = intent.getStringExtra(IncomingAlerts.EXTRA_AUTO),
                     onClose = { finish() },
                 )
+            }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        applyAuto(intent)
+    }
+
+    private fun applyAuto(intent: Intent) {
+        val auto = intent.getStringExtra(IncomingAlerts.EXTRA_AUTO) ?: return
+        val sid = intent.getStringExtra(IncomingAlerts.EXTRA_SID).orEmpty()
+        intent.removeExtra(IncomingAlerts.EXTRA_AUTO)
+        if (sid.isBlank()) return
+        val repository = (application as OpenLineApp).repository
+        repository.scope.launch {
+            when (auto) {
+                "answer" -> repository.answer(sid)
+                "decline" -> repository.decline(sid)
+                "voicemail" -> repository.sendToVoicemail(sid)
             }
         }
     }
@@ -90,7 +112,6 @@ private fun IncomingScreen(
     repository: OpenLineRepository,
     sid: String,
     from: String?,
-    initialAuto: String?,
     onClose: () -> Unit,
 ) {
     val incoming by repository.incoming.collectAsStateWithLifecycle()
@@ -113,13 +134,6 @@ private fun IncomingScreen(
         if (granted) scope.launch { repository.answer(sid) } else mic.launch(Manifest.permission.RECORD_AUDIO)
     }
 
-    LaunchedEffect(initialAuto, sid) {
-        when (initialAuto) {
-            "answer" -> answer()
-            "decline" -> repository.decline(sid)
-            "voicemail" -> repository.sendToVoicemail(sid)
-        }
-    }
     LaunchedEffect(voice.connected) {
         while (voice.connected) {
             now = System.currentTimeMillis()
@@ -127,7 +141,8 @@ private fun IncomingScreen(
         }
     }
     val caller = incoming?.fromE164 ?: from
-    val live = incoming?.twilioCallSid == sid || claimed == sid || voice.connected || voice.calling
+    val connecting = claimed == sid
+    val live = incoming?.twilioCallSid == sid || connecting || voice.connected || voice.calling
     LaunchedEffect(live, synced, busy) {
         if (synced && !live && !busy) onClose()
     }
@@ -150,7 +165,7 @@ private fun IncomingScreen(
         Text(
             when {
                 voice.connected -> "On a call"
-                voice.calling -> "Connecting"
+                voice.calling || connecting -> "Connecting"
                 else -> "Incoming call"
             },
             color = c.accent,
@@ -174,7 +189,7 @@ private fun IncomingScreen(
         }
         Spacer(Modifier.weight(1f))
 
-        if (!voice.connected && !voice.calling) {
+        if (!voice.connected && !voice.calling && !connecting) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
                 BigAction(Icons.Outlined.Voicemail, "Voicemail", c.fill, c.text, enabled = !busy) {
                     scope.launch { repository.sendToVoicemail(sid) }
@@ -208,7 +223,9 @@ private fun IncomingScreen(
                         if (voice.speaker) c.bg else c.text,
                     ) { repository.setSpeaker(!voice.speaker) }
                 }
-                BigAction(Icons.Outlined.CallEnd, "Hang up", c.danger, c.bg) { repository.hangup() }
+                BigAction(Icons.Outlined.CallEnd, "Hang up", c.danger, c.bg) {
+                    if (voice.connected) repository.hangup() else scope.launch { repository.decline(sid) }
+                }
             }
         }
     }

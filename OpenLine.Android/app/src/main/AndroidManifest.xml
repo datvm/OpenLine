@@ -93,6 +93,10 @@
         </service>
 
         <receiver
+            android:name=".sync.IncomingCallActionReceiver"
+            android:exported="false" />
+
+        <receiver
             android:name=".sync.BootReceiver"
             android:exported="true">
             <intent-filter>

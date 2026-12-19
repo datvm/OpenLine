@@ -50,16 +50,16 @@ object IncomingAlerts {
             builder.setStyle(
                 NotificationCompat.CallStyle.forIncomingCall(
                     caller,
-                    pending(app, sid, from, "decline", 3),
-                    pending(app, sid, from, "answer", 2),
+                    actionPending(app, sid, from, "decline", 3),
+                    actionPending(app, sid, from, "answer", 2),
                 ),
             )
-            builder.addAction(0, "Voicemail", pending(app, sid, from, "voicemail", 4))
+            builder.addAction(0, "Voicemail", actionPending(app, sid, from, "voicemail", 4))
         } else {
             builder
-                .addAction(0, "Answer", pending(app, sid, from, "answer", 2))
-                .addAction(0, "End", pending(app, sid, from, "decline", 3))
-                .addAction(0, "Voicemail", pending(app, sid, from, "voicemail", 4))
+                .addAction(0, "Answer", actionPending(app, sid, from, "answer", 2))
+                .addAction(0, "End", actionPending(app, sid, from, "decline", 3))
+                .addAction(0, "Voicemail", actionPending(app, sid, from, "voicemail", 4))
         }
         NotificationManagerCompat.from(app).notify(CALL_ID, builder.build())
         if (!telecom) startRing(app)
@@ -92,6 +92,20 @@ object IncomingAlerts {
             activityIntent(context, sid, from, auto),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
+
+    private fun actionPending(context: Context, sid: String, from: String?, auto: String, request: Int): PendingIntent {
+        val intent = Intent(context, IncomingCallActionReceiver::class.java).apply {
+            putExtra(EXTRA_SID, sid)
+            putExtra(EXTRA_FROM, from)
+            putExtra(EXTRA_AUTO, auto)
+        }
+        return PendingIntent.getBroadcast(
+            context,
+            request,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+    }
 
     private fun ensureChannel(context: Context) {
         val manager = context.getSystemService(NotificationManager::class.java) ?: return
