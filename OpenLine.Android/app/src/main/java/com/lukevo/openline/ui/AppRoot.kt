@@ -111,7 +111,7 @@ private val StackSaver = listSaver<SnapshotStateList<Route>, String>(
 )
 
 @Composable
-fun AppRoot(repo: OpenLineRepository) {
+fun AppRoot(repo: OpenLineRepository, openRoute: String?, onRouteOpened: () -> Unit) {
     val me by repo.me.collectAsStateWithLifecycle()
     val banner by repo.banner.collectAsStateWithLifecycle()
     val unreachable by repo.unreachable.collectAsStateWithLifecycle()
@@ -137,6 +137,13 @@ fun AppRoot(repo: OpenLineRepository) {
     val nav = remember(stack) { Navigator(stack) }
     BackHandler(enabled = me != null && nav.canGoBack) { nav.back() }
     LaunchedEffect(me == null) { if (me == null) nav.home() }
+    LaunchedEffect(openRoute, me != null) {
+        if (openRoute == null || me == null) return@LaunchedEffect
+        nav.home()
+        val route = Route.decode(openRoute)
+        if (route != Route.Home) nav.push(route)
+        onRouteOpened()
+    }
 
     Column(
         Modifier

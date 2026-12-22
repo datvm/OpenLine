@@ -4,6 +4,8 @@ import android.content.Context
 import android.content.SharedPreferences
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
+import com.lukevo.openline.sync.AlertPrefs
+import java.time.Instant
 
 class SessionStore(context: Context) {
     private val prefs: SharedPreferences = create(context.applicationContext)
@@ -48,6 +50,26 @@ class SessionStore(context: Context) {
     var androidWakePush: Boolean
         get() = prefs.getBoolean(KEY_WAKE_PUSH, false)
         set(value) = edit { putBoolean(KEY_WAKE_PUSH, value) }
+
+    var alertPrefs: AlertPrefs
+        get() = AlertPrefs(
+            notifySms = prefs.getBoolean(KEY_NOTIFY_SMS, true),
+            notifyCalls = prefs.getBoolean(KEY_NOTIFY_CALLS, true),
+            doNotRing = prefs.getBoolean(KEY_DO_NOT_RING, false),
+        )
+        set(value) = edit {
+            putBoolean(KEY_NOTIFY_SMS, value.notifySms)
+            putBoolean(KEY_NOTIFY_CALLS, value.notifyCalls)
+            putBoolean(KEY_DO_NOT_RING, value.doNotRing)
+        }
+
+    /** Events before this predate the sign-in (or this feature) and are never announced. */
+    fun alertsSince(): Instant {
+        prefs.getString(KEY_ALERTS_SINCE, null)?.let { return Instant.parse(it) }
+        val start = Instant.now().minusSeconds(60)
+        edit { putString(KEY_ALERTS_SINCE, start.toString()) }
+        return start
+    }
 
     var lastFromE164: String?
         get() = prefs.getString(KEY_FROM, null)
@@ -120,6 +142,7 @@ class SessionStore(context: Context) {
         listeningEnabled = false
         androidWakePush = false
         since = EPOCH
+        edit { remove(KEY_ALERTS_SINCE) }
         clearFirebase()
         clearDevice()
     }
@@ -148,6 +171,10 @@ class SessionStore(context: Context) {
         private const val KEY_SINCE = "since"
         private const val KEY_LISTENING = "listening"
         private const val KEY_WAKE_PUSH = "androidWakePush"
+        private const val KEY_NOTIFY_SMS = "notifySms"
+        private const val KEY_NOTIFY_CALLS = "notifyCalls"
+        private const val KEY_DO_NOT_RING = "doNotRing"
+        private const val KEY_ALERTS_SINCE = "alertsSince"
         private const val KEY_FROM = "lastFromE164"
         private const val KEY_FIREBASE_APP_ID = "firebaseApplicationId"
         private const val KEY_FIREBASE_API_KEY = "firebaseApiKey"

@@ -40,6 +40,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.lukevo.openline.data.AgentTurn
 import com.lukevo.openline.data.HouseholdCall
@@ -47,6 +48,7 @@ import com.lukevo.openline.data.Inbox
 import com.lukevo.openline.data.PhoneFormat
 import com.lukevo.openline.data.SmsMessage
 import com.lukevo.openline.data.TimelineItem
+import com.lukevo.openline.sync.AlertPolicy
 import com.lukevo.openline.sync.OpenLineRepository
 import kotlinx.coroutines.launch
 import java.time.LocalDate
@@ -92,6 +94,13 @@ fun ConversationScreen(repo: OpenLineRepository, peer: String, nav: Navigator) {
     var openTranscript by remember { mutableStateOf<String?>(null) }
     var transcript by remember { mutableStateOf<List<AgentTurn>?>(null) }
     val listState = rememberLazyListState()
+
+    LifecycleStartEffect(peer) {
+        val tag = AlertPolicy.messageTag(peer)
+        repo.alerts.visibleTag = tag
+        repo.alerts.cancel(tag)
+        onStopOrDispose { repo.alerts.visibleTag = null }
+    }
 
     LaunchedEffect(conversation?.id) {
         val id = conversation?.id ?: return@LaunchedEffect
