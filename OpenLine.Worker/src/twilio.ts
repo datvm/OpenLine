@@ -636,6 +636,12 @@ export async function handleDialComplete(
         updatedAt: now,
         endedAt: now,
       });
+      await notifyAll(env, {
+        type: "call_ended",
+        twilioCallSid: call.twilio_call_sid,
+        fromE164: call.from_e164,
+        status: "canceled",
+      });
       return emptyTwiml();
     }
     const ringTimeoutSec = await getRingTimeoutSec(env.DB);
@@ -686,6 +692,12 @@ export async function handleDialComplete(
     await transitionCall(env.DB, call.twilio_call_sid, ["ringing"], "canceled", {
       updatedAt: now,
       endedAt: now,
+    });
+    await notifyAll(env, {
+      type: "call_ended",
+      twilioCallSid: call.twilio_call_sid,
+      fromE164: call.from_e164,
+      status: "canceled",
     });
     return emptyTwiml();
   }
@@ -835,6 +847,14 @@ export async function handleVoiceStatus(
       endedAt: now,
       durationSec: duration,
     });
+    ctx.waitUntil(
+      notifyAll(env, {
+        type: "call_ended",
+        twilioCallSid: call.twilio_call_sid,
+        fromE164: call.from_e164,
+        status: "completed",
+      }),
+    );
     return new Response(null, { status: 204 });
   }
 
@@ -844,6 +864,14 @@ export async function handleVoiceStatus(
       endedAt: now,
       durationSec: duration,
     });
+    ctx.waitUntil(
+      notifyAll(env, {
+        type: "call_ended",
+        twilioCallSid: call.twilio_call_sid,
+        fromE164: call.from_e164,
+        status: "canceled",
+      }),
+    );
     return new Response(null, { status: 204 });
   }
 
@@ -853,6 +881,14 @@ export async function handleVoiceStatus(
       endedAt: now,
       durationSec: duration,
     });
+    ctx.waitUntil(
+      notifyAll(env, {
+        type: "call_ended",
+        twilioCallSid: call.twilio_call_sid,
+        fromE164: call.from_e164,
+        status: "no-answer",
+      }),
+    );
     return new Response(null, { status: 204 });
   }
 

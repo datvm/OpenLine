@@ -58,6 +58,7 @@ describe("userReceivesPush", () => {
 
   it("honors do-not-ring for incoming calls only", () => {
     expect(userReceivesPush({ ...prefs, do_not_ring: 1 }, "incoming_call")).toBe(false);
+    expect(userReceivesPush({ ...prefs, do_not_ring: 1 }, "call_ended")).toBe(false);
     expect(userReceivesPush({ ...prefs, do_not_ring: 1 }, "sms")).toBe(true);
     expect(userReceivesPush({ ...prefs, notify_calls: 0 }, "voicemail")).toBe(false);
   });

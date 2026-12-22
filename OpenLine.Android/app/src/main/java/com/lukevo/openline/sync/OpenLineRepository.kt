@@ -141,6 +141,11 @@ class OpenLineRepository(private val app: Context) {
         _banner.value = null
     }
 
+    suspend fun refreshProfile() = withContext(Dispatchers.IO) {
+        val profile = api.getMe() ?: return@withContext
+        applyProfile(profile)
+    }
+
     private fun applyProfile(profile: Me) {
         _me.value = profile
         session.androidWakePush = profile.androidWakePush
@@ -152,7 +157,9 @@ class OpenLineRepository(private val app: Context) {
     fun handlePushMessage(data: Map<String, String>) {
         val sid = data["twilioCallSid"].orEmpty()
         val from = data["fromE164"]
-        val incoming = session.listeningEnabled && data["type"] == "incoming_call" && sid.isNotBlank()
+        val kind = data["type"]
+        val ended = kind == "call_ended" || isEndedOrVoicemail(data["status"])
+        val incoming = session.listeningEnabled && kind == "incoming_call" && sid.isNotBlank() && !ended
         scope.launch {
             if (incoming) TelecomBridge.showIncoming(app, sid, from)
             withContext(Dispatchers.IO) { syncOnce() }

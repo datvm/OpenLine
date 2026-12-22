@@ -87,7 +87,11 @@ fun AdminScreen(repo: OpenLineRepository, section: AdminSection, nav: Navigator)
             HelpText("Client google-services.json for package com.lukevo.openline. Not the Firebase service-account private key.")
             SectionLabel("Android incoming wake")
             OperatorFieldInput(OperatorFields.androidServiceAccount, operator, drafts, repo)
-            HelpText("Paste the Firebase service-account JSON (type: service_account), the same private-key file uploaded to Twilio Voice push. High-priority FCM wakes the phone so it can ring without a persistent notification.")
+            if (operator?.secretStored("firebaseServiceAccountJson") == true) {
+                InfoNote("Incoming wake is configured. Android phones pick this up the next time they open Settings → This phone.", success = true)
+            } else {
+                HelpText("Paste the Firebase service-account JSON (type: service_account), the same private-key file uploaded to Twilio Voice push. High-priority FCM wakes the phone so it can ring without a persistent notification.")
+            }
             SectionLabel("Web push keys")
             HelpText("VAPID keys the Worker uses to send call and SMS alerts to browsers.")
             OperatorFields.vapid.forEach { OperatorFieldInput(it, operator, drafts, repo) }

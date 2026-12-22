@@ -169,6 +169,13 @@ private fun IncomingScreen(
         if (answerRequest > 0 && sid.isNotBlank()) answer()
     }
 
+    LaunchedEffect(sid) {
+        while (true) {
+            repository.syncOnce()
+            delay(1_500)
+        }
+    }
+
     LaunchedEffect(voice.connected) {
         while (voice.connected) {
             now = System.currentTimeMillis()

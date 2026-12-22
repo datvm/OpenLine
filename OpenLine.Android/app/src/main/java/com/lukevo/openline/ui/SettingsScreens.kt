@@ -80,6 +80,7 @@ fun SettingsScreen(repo: OpenLineRepository, nav: Navigator) {
     val c = Ol.colors
     val owner = me?.owner == true
     LaunchedEffect(owner) {
+        repo.refreshProfile()
         repo.loadDevices()
         if (owner) repo.loadOwnerAdmin()
     }
@@ -106,7 +107,11 @@ fun SettingsScreen(repo: OpenLineRepository, nav: Navigator) {
         Column {
             SectionLabel("Personal")
             SettingsRow(Icons.Outlined.Person, "Profile", "Name, notifications, and assistant prompt") { nav.push(Route.Profile) }
-            SettingsRow(Icons.Outlined.PhoneAndroid, "This phone", "Ringing, permissions, and sessions") { nav.push(Route.ThisPhone) }
+            SettingsRow(
+                Icons.Outlined.PhoneAndroid,
+                "This phone",
+                if (me?.androidWakePush == true) "Incoming wake configured · ringing and sessions" else "Ringing, permissions, and sessions",
+            ) { nav.push(Route.ThisPhone) }
         }
 
         Column {
@@ -230,9 +235,21 @@ fun ThisPhoneScreen(repo: OpenLineRepository, nav: Navigator) {
     val c = Ol.colors
     var listening by remember { mutableStateOf(repo.session.listeningEnabled) }
     var confirmSignOut by remember { mutableStateOf(false) }
-    LaunchedEffect(Unit) { repo.loadDevices() }
+    val wakeConfigured = me?.androidWakePush == true
+    LaunchedEffect(Unit) {
+        repo.refreshProfile()
+        repo.loadDevices()
+    }
 
     SettingsPage("This phone", nav, subtitle = repo.session.apiBaseUrl) {
+        InfoNote(
+            if (wakeConfigured) {
+                "Incoming wake is configured. Household calls can reach this phone without a persistent notification."
+            } else {
+                "Incoming wake is not set. An owner needs to paste the Firebase service-account JSON in Settings → Push notifications."
+            },
+            success = wakeConfigured,
+        )
         SwitchRow(
             "Keep this phone ready for calls",
             listening,
@@ -242,7 +259,7 @@ fun ThisPhoneScreen(repo: OpenLineRepository, nav: Navigator) {
             },
             description = when {
                 !listening -> "Turn on to ring incoming household calls on this phone."
-                repo.session.androidWakePush -> "Incoming calls wake this phone. No persistent notification."
+                wakeConfigured -> "Incoming calls wake this phone. No persistent notification."
                 voice.registered -> "Registered for calls. A persistent notification keeps OpenLine listening until an owner pastes the Firebase service-account JSON."
                 else -> "Shows a persistent notification so OpenLine can poll while the screen is off."
             },

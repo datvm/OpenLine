@@ -27,6 +27,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
+import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
@@ -200,7 +201,7 @@ fun StatusText(text: String?, error: Boolean, modifier: Modifier = Modifier) {
 }
 
 @Composable
-fun InfoNote(text: String) {
+fun InfoNote(text: String, success: Boolean = false) {
     val c = Ol.colors
     Row(
         Modifier
@@ -211,8 +212,13 @@ fun InfoNote(text: String) {
             .padding(12.dp),
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Icon(Icons.Outlined.Info, contentDescription = null, tint = c.muted, modifier = Modifier.size(18.dp))
-        HelpText(text, Modifier.weight(1f))
+        Icon(
+            if (success) Icons.Outlined.CheckCircle else Icons.Outlined.Info,
+            contentDescription = null,
+            tint = if (success) c.green else c.muted,
+            modifier = Modifier.size(18.dp),
+        )
+        HelpText(text, Modifier.weight(1f), color = if (success) c.text else c.muted)
     }
 }
 

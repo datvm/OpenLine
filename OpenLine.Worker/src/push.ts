@@ -1,7 +1,7 @@
 import { listPushClients, type PushClientRow } from "./db";
 import { androidWakePush, fcmTokenFromEndpoint, sendFcmData } from "./fcm";
 
-export type PushKind = "incoming_call" | "sms" | "voicemail" | "agent_message";
+export type PushKind = "incoming_call" | "call_ended" | "sms" | "voicemail" | "agent_message";
 
 export type PushPayload = {
   type: PushKind;
@@ -25,6 +25,7 @@ export function userReceivesPush(prefs: NotifyPrefs, kind: PushKind): boolean {
   if (kind === "voicemail" || kind === "agent_message") {
     return prefs.notify_calls !== 0;
   }
+  // incoming_call and call_ended: same devices that were ringing.
   return prefs.notify_calls !== 0 && prefs.do_not_ring === 0;
 }
 
@@ -240,6 +241,13 @@ export function notificationFields(payload: PushPayload): { title: string; body:
       title: preview(payload.title, "OpenLine assistant"),
       body: preview(payload.body, "Assistant finished a call."),
       url: typeof payload.url === "string" && payload.url.startsWith("/") ? payload.url : "/calls",
+    };
+  }
+  if (payload.type === "call_ended") {
+    return {
+      title: "Call ended",
+      body: formatPhone(payload.fromE164),
+      url: "/calls",
     };
   }
   return {
