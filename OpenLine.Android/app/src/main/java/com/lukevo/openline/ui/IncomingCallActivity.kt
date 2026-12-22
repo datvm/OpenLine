@@ -84,6 +84,7 @@ class IncomingCallActivity : ComponentActivity() {
         val repository = (application as OpenLineApp).repository
         setContent {
             OpenLineTheme {
+                ContactNamesSync()
                 IncomingScreen(
                     repository = repository,
                     sid = sid.value,
@@ -215,7 +216,7 @@ private fun IncomingScreen(
             fontWeight = FontWeight.SemiBold,
         )
         Spacer(Modifier.height(8.dp))
-        Text(PhoneFormat.phone(caller), color = c.text, fontSize = 32.sp, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center)
+        PeerLabel(caller, color = c.text, fontSize = 32.sp, textAlign = TextAlign.Center)
         val started = voice.connectedAt
         if (voice.connected && started != null) {
             Spacer(Modifier.height(6.dp))

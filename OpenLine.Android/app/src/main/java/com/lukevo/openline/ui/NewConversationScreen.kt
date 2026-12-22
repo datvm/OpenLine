@@ -18,6 +18,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.lukevo.openline.data.PhoneFormat
 import com.lukevo.openline.sync.OpenLineRepository
@@ -61,6 +62,9 @@ fun NewConversationScreen(repo: OpenLineRepository, nav: Navigator) {
                     onImeAction = submit,
                     contentDescription = "Recipient phone number",
                 )
+            }
+            PhoneFormat.tryE164(number)?.let { typed ->
+                if (contactName(typed) != null) PeerLabel(typed, color = Ol.colors.text, fontSize = 15.sp)
             }
             StatusText(error, error = true)
             PrimaryButton("Continue", onClick = submit, enabled = number.isNotBlank())

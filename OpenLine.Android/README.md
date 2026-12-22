@@ -22,6 +22,12 @@ The operator still has to let `/api` through after that tab closes. Either:
 
 A leftover service token already saved on a phone still works if Access remains on `/api`. That path is under **Use a service token instead** and is not the usual sign-in.
 
+## Contacts
+
+The inbox offers **Show contact names**, which asks for `READ_CONTACTS`. Access is read-only, names stay on the phone, and they are never sent to the Worker. A matched number shows the contact name with the number under it. Conversations are still keyed by number, so two numbers on one contact stay two threads. **Not now** hides the card; the permission can still be granted in Android's app settings.
+
+The copy button beside the line picker copies your own number. The one in a conversation header copies the other person's number. Both copy the E.164 form (`+12045550101`).
+
 ## Calls
 
 While "Keep this phone ready for calls" is on, incoming household calls arrive as high-priority FCM when an owner has pasted the Firebase **service-account** JSON in Admin Config (same file uploaded to Twilio). Until that is set, a foreground service polls `/api/sync` and shows a persistent "Ready for calls" notification — Android requires that notification for a live poll. A ringing inbound call is posted to Android Telecom (`ConnectionService`) so it looks like a native phone call (status bar, CallStyle notification, lock screen), then this app answers the Twilio Voice media leg. Enable **Show incoming calls in the phone app** once so the OpenLine phone account is allowed. If Telecom rejects the account, the in-app full-screen incoming UI is the fallback.

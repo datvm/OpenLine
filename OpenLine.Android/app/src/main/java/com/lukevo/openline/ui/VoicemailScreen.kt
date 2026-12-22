@@ -77,10 +77,11 @@ fun VoicemailScreen(repo: OpenLineRepository, nav: Navigator) {
                                 from?.let { nav.push(Route.Chat(it)) }
                             },
                     ) {
-                        Text(
-                            PhoneFormat.phone(from),
-                            fontWeight = if (item.listenedAt == null) FontWeight.Bold else FontWeight.SemiBold,
+                        PeerLabel(
+                            from,
                             color = c.text,
+                            fontSize = 14.sp,
+                            fontWeight = if (item.listenedAt == null) FontWeight.Bold else FontWeight.SemiBold,
                         )
                         Text(
                             listOf(PhoneFormat.whenLabel(item.createdAt), PhoneFormat.duration(item.durationSec))
