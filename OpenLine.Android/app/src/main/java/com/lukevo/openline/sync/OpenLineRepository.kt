@@ -28,6 +28,7 @@ import com.lukevo.openline.data.SaveNumbersRequest
 import com.lukevo.openline.data.PhoneFormat
 import com.lukevo.openline.data.SessionStore
 import com.lukevo.openline.data.SmsMessage
+import com.lukevo.openline.data.SyncPayload
 import com.lukevo.openline.data.Voicemail
 import com.google.firebase.messaging.FirebaseMessaging
 import com.lukevo.openline.telecom.TelecomBridge
@@ -35,6 +36,7 @@ import com.lukevo.openline.voice.VoiceController
 import com.lukevo.openline.voice.VoiceUi
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -43,6 +45,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import java.time.Instant
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.coroutines.resume
 
@@ -50,6 +53,7 @@ class OpenLineRepository(private val app: Context) {
     val session = SessionStore(app)
     private val api = OpenLineApi(app, session)
     val voice = VoiceController(app, api)
+    val alerts = AlertNotifier(app)
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     private val calls = linkedMapOf<String, HouseholdCall>()
@@ -149,18 +153,21 @@ class OpenLineRepository(private val app: Context) {
     private fun applyProfile(profile: Me) {
         _me.value = profile
         session.androidWakePush = profile.androidWakePush
+        session.alertPrefs = AlertPrefs(profile.notifySms, profile.notifyCalls, profile.doNotRing)
         OpenLineApp.instance.applyFirebase(profile.firebase)
         applyListeningService()
         scope.launch { registerFcmToken() }
     }
 
-    fun handlePushMessage(data: Map<String, String>) {
+    /** The returned job finishes once the sync that may post a missed-call notification is done. */
+    fun handlePushMessage(data: Map<String, String>): Job {
+        if (session.hasAccess()) AlertPolicy.fromPush(data)?.let(alerts::post)
         val sid = data["twilioCallSid"].orEmpty()
         val from = data["fromE164"]
         val kind = data["type"]
         val ended = kind == "call_ended" || isEndedOrVoicemail(data["status"])
         val incoming = session.listeningEnabled && kind == "incoming_call" && sid.isNotBlank() && !ended
-        scope.launch {
+        return scope.launch {
             if (incoming) TelecomBridge.showIncoming(app, sid, from)
             withContext(Dispatchers.IO) { syncOnce() }
         }
@@ -236,6 +243,7 @@ class OpenLineRepository(private val app: Context) {
         try {
             withContext(Dispatchers.IO) { api.logout() }
             session.clearSession()
+            alerts.clear()
             calls.clear()
             conversations.clear()
             messages.clear()
@@ -348,6 +356,25 @@ class OpenLineRepository(private val app: Context) {
         if (!payload.serverTime.isNullOrBlank()) session.since = payload.serverTime
         _synced.value = true
         refreshIncoming()
+        updateAlerts(payload)
+    }
+
+    private fun updateAlerts(payload: SyncPayload) {
+        // Only rows this sync reports as changed: a cached "read" may predate a text a push just announced.
+        payload.conversations.orEmpty().filterNot { it.unread }
+            .forEach { alerts.cancel(AlertPolicy.messageTag(it.peerE164)) }
+        val heard = payload.voicemails.orEmpty().filter { it.listenedAt != null }.map { it.id }
+        (heard + payload.removedVoicemailIds.orEmpty()).forEach { alerts.cancel(AlertPolicy.voicemailTag(it)) }
+        AlertPolicy.fromSync(
+            calls = calls.values,
+            conversations = conversations.values,
+            messages = messages.values,
+            voicemails = voicemails.values,
+            prefs = session.alertPrefs,
+            identity = session.clientIdentity,
+            since = session.alertsSince(),
+            now = Instant.now(),
+        ).forEach(alerts::post)
     }
 
     /** Full conversation, call, and voicemail lists — not the incremental sync window. */
@@ -553,6 +580,7 @@ class OpenLineRepository(private val app: Context) {
         if (!readInFlight.add(id)) return@withContext
         try {
             if (current != null) {
+                alerts.cancel(AlertPolicy.messageTag(current.peerE164))
                 syncGate.withLock {
                     conversations[id] = current.copy(unread = false)
                     publishLists()
@@ -747,6 +775,7 @@ class OpenLineRepository(private val app: Context) {
 
     private suspend fun markVoicemailListened(id: String) {
         val existing = voicemails[id] ?: return
+        alerts.cancel(AlertPolicy.voicemailTag(id))
         if (existing.listenedAt != null) return
         syncGate.withLock {
             voicemails[id] = existing.copy(listenedAt = java.time.Instant.now().toString())
