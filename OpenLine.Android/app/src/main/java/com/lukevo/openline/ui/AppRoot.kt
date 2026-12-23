@@ -118,6 +118,7 @@ fun AppRoot(repo: OpenLineRepository) {
     val c = Ol.colors
 
     MicrophonePrompt()
+    ContactNamesSync()
 
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     LaunchedEffect(lifecycle, me?.email) {

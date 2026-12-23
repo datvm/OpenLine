@@ -99,15 +99,23 @@ fun HomeScreen(repo: OpenLineRepository, nav: Navigator) {
                 val count = Inbox.lineNewCount(line.e164, conversations, calls, voicemails)
                 SelectOption(line.e164, PhoneFormat.phone(line.e164) + if (count > 0) " · $count new" else "")
             }
-            OlSelect(
-                options = options,
-                selected = selected,
-                onSelect = { repo.setSelectedFrom(it) },
-                modifier = Modifier.padding(start = 15.dp, end = 15.dp, top = 12.dp, bottom = 10.dp),
-                contentDescription = "Select phone number",
-                shape = RoundedCornerShape(10.dp),
-                emphasized = true,
-            )
+            Row(
+                Modifier.padding(start = 15.dp, end = 8.dp, top = 12.dp, bottom = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                OlSelect(
+                    options = options,
+                    selected = selected,
+                    onSelect = { repo.setSelectedFrom(it) },
+                    modifier = Modifier.weight(1f),
+                    contentDescription = "Select phone number",
+                    shape = RoundedCornerShape(10.dp),
+                    emphasized = true,
+                )
+                val own = selected?.takeIf { line -> numbers.any { it.e164 == line } } ?: numbers.first().e164
+                CopyNumberButton(own, label = "Copy my number")
+            }
         }
 
         Box(Modifier.weight(1f)) {
@@ -115,6 +123,9 @@ fun HomeScreen(repo: OpenLineRepository, nav: Navigator) {
                 Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(start = 9.dp, end = 9.dp, top = if (numbers.isEmpty()) 8.dp else 0.dp, bottom = 96.dp),
             ) {
+                item(key = "contacts") {
+                    ContactsPermissionCard(Modifier.padding(horizontal = 7.dp, vertical = 4.dp))
+                }
                 item(key = "voicemail") {
                     InboxRow(
                         onClick = { nav.push(Route.Voicemail) },
@@ -169,11 +180,13 @@ fun HomeScreen(repo: OpenLineRepository, nav: Navigator) {
 
 @Composable
 private fun ThreadRow(thread: InboxThread, onClick: () -> Unit) {
+    val name = contactName(thread.peerE164)
     InboxRow(
         onClick = onClick,
         highlighted = false,
         avatar = { Avatar { AvatarIcon(Icons.Outlined.Person) } },
-        title = PhoneFormat.phone(thread.peerE164),
+        title = name ?: PhoneFormat.phone(thread.peerE164),
+        number = name?.let { PhoneFormat.phone(thread.peerE164) },
         time = PhoneFormat.shortWhen(thread.lastAt),
         preview = thread.preview.ifBlank { " " },
         previewIcon = when (thread.kind) {
@@ -197,6 +210,7 @@ private fun InboxRow(
     previewIcon: androidx.compose.ui.graphics.vector.ImageVector?,
     badge: Int,
     missed: Boolean = false,
+    number: String? = null,
 ) {
     val c = Ol.colors
     Row(
@@ -224,6 +238,7 @@ private fun InboxRow(
                 if (time != null) Text(time, fontSize = 11.sp, color = c.muted, maxLines = 1)
                 if (time == null) CountBadge(badge)
             }
+            if (number != null) Text(number, fontSize = 12.sp, color = c.muted, maxLines = 1)
             Row(
                 Modifier.padding(top = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,

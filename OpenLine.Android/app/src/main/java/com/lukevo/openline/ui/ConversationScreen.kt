@@ -110,11 +110,16 @@ fun ConversationScreen(repo: OpenLineRepository, peer: String, nav: Navigator) {
     val canCall = !voice.connected && !voice.calling && !busy && !signalWire
 
     Column(Modifier.fillMaxSize()) {
+        val name = contactName(peer)
         OlHeader(
-            title = PhoneFormat.phone(peer),
-            subtitle = selected?.let { "From ${PhoneFormat.phone(it)}" },
+            title = name ?: PhoneFormat.phone(peer),
+            subtitle = listOfNotNull(
+                name?.let { PhoneFormat.phone(peer) },
+                selected?.let { "From ${PhoneFormat.phone(it)}" },
+            ).joinToString("\n"),
             onBack = nav::back,
         ) {
+            if (PhoneFormat.tryE164(peer) != null) CopyNumberButton(peer, label = "Copy contact number")
             OlIconButton(
                 Icons.Outlined.Phone,
                 label = "Call",

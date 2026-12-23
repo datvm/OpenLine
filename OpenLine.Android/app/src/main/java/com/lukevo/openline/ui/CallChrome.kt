@@ -94,7 +94,7 @@ fun CallChrome(repo: OpenLineRepository) {
             botCall != null -> BotCard(repo, botCall, busy)
             remoteCall != null -> ChromeCard {
                 Kicker("Answered on another device")
-                Text(PhoneFormat.phone(PhoneFormat.callPeerE164(remoteCall)), color = c.text, fontWeight = FontWeight.SemiBold)
+                PeerLabel(PhoneFormat.callPeerE164(remoteCall), color = c.text, fontSize = 14.sp)
                 HelpText("Answered by ${remoteCall.answeredByEmail ?: remoteCall.answeredByIdentity ?: "another client"}")
             }
         }
@@ -151,7 +151,7 @@ private fun IncomingCard(
     val c = Ol.colors
     ChromeCard(accent = true) {
         Kicker("Incoming call")
-        Text(PhoneFormat.phone(call.fromE164), color = c.text, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
+        PeerLabel(call.fromE164, color = c.text, fontSize = 20.sp)
         if (signalWire) HelpText("This phone cannot take SignalWire audio. Answer from the web client.")
         Row(Modifier.fillMaxWidth().padding(top = 6.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
             RoundAction(Icons.Outlined.Call, "Answer", c.green, c.bg, enabled = !busy && !signalWire, onClick = onAnswer)
@@ -177,7 +177,7 @@ private fun InCallCard(repo: OpenLineRepository) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Kicker(if (voice.connected) "On a call" else "Calling")
-                Text(PhoneFormat.phone(voice.peer), color = c.text, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+                PeerLabel(voice.peer, color = c.text, fontSize = 17.sp)
             }
             val started = voice.connectedAt
             if (voice.connected && started != null) {
@@ -219,7 +219,7 @@ private fun BotCard(repo: OpenLineRepository, call: HouseholdCall, busy: Boolean
     }
     ChromeCard(accent = true) {
         Kicker("Assistant is on this call")
-        Text(PhoneFormat.phone(call.fromE164), color = c.text, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+        PeerLabel(call.fromE164, color = c.text, fontSize = 17.sp)
         HelpText("Handed off by ${call.answeredByEmail ?: "someone in the household"}. Take over keeps the caller on the line.")
         if (turns.isNotEmpty()) {
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
