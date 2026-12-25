@@ -111,17 +111,7 @@ main:focus, main:focus-visible {
 .ol-logo {
     height: 28px;
     width: 28px;
-    border-radius: 8px;
-    display: grid;
-    place-items: center;
-    background: var(--ol-outgoing);
-    color: white;
-}
-
-.ol-logo svg {
-    width: 17px;
-    height: 17px;
-    stroke-width: 2.5;
+    object-fit: contain;
 }
 
 .ol-select {
