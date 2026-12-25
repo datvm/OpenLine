@@ -76,4 +76,4 @@ cd OpenLine.Android
 ./gradlew :app:assembleDebug :app:testDebugUnitTest
 ```
 
-Min SDK 26, compile/target SDK 37. Debug builds allow cleartext so a local `http://10.0.2.2:8787` Worker is reachable from the emulator.
+Min SDK 26, compile SDK 37.2, target SDK 37. Debug builds allow cleartext so a local `http://10.0.2.2:8787` Worker is reachable from the emulator.

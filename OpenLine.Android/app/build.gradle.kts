@@ -11,7 +11,11 @@ android {
     namespace = "com.lukevo.openline"
     // AGP 9.5 still defaults to Build-Tools 36.0.0 even when 37 is installed.
     buildToolsVersion = "37.0.0"
-    compileSdk = 37
+    compileSdk {
+        version = release(37) {
+            minorApiLevel = 2
+        }
+    }
 
     defaultConfig {
         applicationId = "com.lukevo.openline"
