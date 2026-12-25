@@ -12,5 +12,6 @@ interface VoiceMedia {
     fun disconnect()
     fun setMuted(muted: Boolean)
     fun setSpeaker(on: Boolean)
+    fun sendDigit(digit: Char)
     fun unregister()
 }

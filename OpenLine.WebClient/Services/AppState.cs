@@ -667,6 +667,8 @@ public sealed class AppState : IAsyncDisposable
 
     public Task SetMutedAsync(bool muted) => Voice.MuteAsync(muted);
 
+    public Task<bool> SendDigitsAsync(string digits) => Voice.SendDigitsAsync(digits);
+
     public async Task RefreshMicrophonePromptAsync(bool promptIfMissing = true)
     {
         var status = await Voice.GetMicrophoneStatusAsync();

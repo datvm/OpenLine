@@ -14,6 +14,7 @@ import androidx.compose.material.icons.automirrored.outlined.VolumeUp
 import androidx.compose.material.icons.outlined.Call
 import androidx.compose.material.icons.outlined.CallEnd
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.Dialpad
 import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.MicOff
 import androidx.compose.material.icons.outlined.SmartToy
@@ -25,6 +26,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -167,6 +169,7 @@ private fun InCallCard(repo: OpenLineRepository) {
     val voice by repo.voiceUi.collectAsStateWithLifecycle()
     val c = Ol.colors
     var now by remember { mutableStateOf(System.currentTimeMillis()) }
+    var keypad by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(voice.connected) {
         while (voice.connected) {
             now = System.currentTimeMillis()
@@ -200,9 +203,17 @@ private fun InCallCard(repo: OpenLineRepository) {
                     if (voice.speaker) c.bg else c.text,
                     onClick = { repo.setSpeaker(!voice.speaker) },
                 )
+                RoundAction(
+                    Icons.Outlined.Dialpad,
+                    "Keypad",
+                    if (keypad) c.text else c.bg,
+                    if (keypad) c.bg else c.text,
+                    onClick = { keypad = !keypad },
+                )
             }
             RoundAction(Icons.Outlined.CallEnd, "Hang up", c.danger, c.bg, onClick = repo::hangup)
         }
+        if (keypad && voice.connected) DtmfKeypad(voice.digits, repo::sendDigit, Modifier.padding(top = 6.dp))
     }
 }
 

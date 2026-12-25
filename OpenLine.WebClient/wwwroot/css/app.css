@@ -743,6 +743,67 @@ main:focus, main:focus-visible {
     gap: 0.55rem;
 }
 
+.ol-keypad {
+    display: flex;
+    flex-direction: column;
+    gap: 0.4rem;
+    width: min(16rem, 100%);
+    outline: none;
+}
+
+.ol-keypad-digits {
+    display: block;
+    min-height: 1.6rem;
+    overflow: hidden;
+    white-space: nowrap;
+    direction: rtl;
+    text-align: center;
+    font-size: 1.15rem;
+    font-weight: 600;
+    letter-spacing: 0.08em;
+    font-variant-numeric: tabular-nums;
+    unicode-bidi: plaintext;
+}
+
+.ol-keypad-grid {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 0.4rem;
+}
+
+.ol-keypad-key {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    min-height: 48px;
+    border: 1px solid rgb(255 255 255 / 0.28);
+    border-radius: 10px;
+    background: rgb(255 255 255 / 0.12);
+    color: inherit;
+    font-size: 1.25rem;
+    font-weight: 600;
+    line-height: 1.1;
+    touch-action: manipulation;
+    user-select: none;
+}
+
+.ol-keypad-key:hover:not(:disabled) {
+    background: rgb(255 255 255 / 0.22);
+}
+
+.ol-keypad-key:active {
+    background: rgb(255 255 255 / 0.34);
+}
+
+.ol-keypad-key small {
+    min-height: 0.8rem;
+    font-size: 0.6rem;
+    font-weight: 600;
+    letter-spacing: 0.1em;
+    opacity: 0.75;
+}
+
 .banner-head {
     display: flex;
     align-items: center;

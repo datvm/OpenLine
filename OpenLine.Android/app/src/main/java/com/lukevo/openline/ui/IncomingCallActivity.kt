@@ -30,6 +30,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.VolumeUp
 import androidx.compose.material.icons.outlined.Call
 import androidx.compose.material.icons.outlined.CallEnd
+import androidx.compose.material.icons.outlined.Dialpad
 import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.MicOff
 import androidx.compose.material.icons.outlined.Person
@@ -45,6 +46,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -158,6 +160,7 @@ private fun IncomingScreen(
     val scope = rememberCoroutineScope()
     val c = Ol.colors
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    var keypad by rememberSaveable { mutableStateOf(false) }
     val mic = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) scope.launch { repository.answer(sid) }
     }
@@ -186,6 +189,7 @@ private fun IncomingScreen(
     val caller = incoming?.fromE164 ?: from
     val connecting = claimed == sid
     val live = incoming?.twilioCallSid == sid || connecting || voice.connected || voice.calling
+    val showKeypad = keypad && voice.connected
     LaunchedEffect(live, synced, busy) {
         if (synced && !live && !busy) onClose()
     }
@@ -203,8 +207,10 @@ private fun IncomingScreen(
             Text("OpenLine", color = c.muted, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
         }
         Spacer(Modifier.weight(1f))
-        Avatar(size = 96.dp, container = c.selected, content = c.accent) { AvatarIcon(Icons.Outlined.Person, 44.dp) }
-        Spacer(Modifier.height(20.dp))
+        if (!showKeypad) {
+            Avatar(size = 96.dp, container = c.selected, content = c.accent) { AvatarIcon(Icons.Outlined.Person, 44.dp) }
+            Spacer(Modifier.height(20.dp))
+        }
         Text(
             when {
                 voice.connected -> "On a call"
@@ -230,7 +236,11 @@ private fun IncomingScreen(
             Spacer(Modifier.height(16.dp))
             HelpText("This phone cannot take SignalWire audio. Answer from the web client.")
         }
-        Spacer(Modifier.weight(1f))
+        if (showKeypad) {
+            DtmfKeypad(voice.digits, repository::sendDigit, Modifier.weight(1f).padding(vertical = 12.dp))
+        } else {
+            Spacer(Modifier.weight(1f))
+        }
 
         if (!voice.connected && !voice.calling && !connecting) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
@@ -265,6 +275,12 @@ private fun IncomingScreen(
                         if (voice.speaker) c.text else c.fill,
                         if (voice.speaker) c.bg else c.text,
                     ) { repository.setSpeaker(!voice.speaker) }
+                    BigAction(
+                        Icons.Outlined.Dialpad,
+                        "Keypad",
+                        if (keypad) c.text else c.fill,
+                        if (keypad) c.bg else c.text,
+                    ) { keypad = !keypad }
                 }
                 BigAction(Icons.Outlined.CallEnd, "Hang up", c.danger, c.bg) {
                     if (voice.connected) repository.hangup() else scope.launch { repository.decline(sid) }

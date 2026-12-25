@@ -163,7 +163,7 @@ class TwilioVoiceMedia(
             publish(currentUi().copy(error = "This phone is not registered for calls."))
             return
         }
-        publish(currentUi().copy(calling = true, connected = false, peer = e164, muted = false, error = null, connectedAt = null))
+        publish(currentUi().copy(calling = true, connected = false, peer = e164, muted = false, error = null, connectedAt = null, digits = ""))
         val params = mutableMapOf("To" to e164, "to" to e164)
         if (!fromE164.isNullOrBlank()) {
             params["From"] = fromE164
@@ -218,6 +218,13 @@ class TwilioVoiceMedia(
         publish(currentUi().copy(speaker = on))
     }
 
+    override fun sendDigit(digit: Char) {
+        val call = activeCall ?: return
+        if (!currentUi().connected) return
+        call.sendDigits(digit.toString())
+        publish(currentUi().copy(digits = currentUi().digits + digit))
+    }
+
     override fun unregister() {
         val token = accessToken
         val fcm = fcmToken
@@ -244,7 +251,7 @@ class TwilioVoiceMedia(
         val accept = Runnable {
             try {
                 activeCall = invite.accept(app, callListener)
-                publish(currentUi().copy(calling = true, muted = false, peer = displayFrom(invite.from)))
+                publish(currentUi().copy(calling = true, muted = false, peer = displayFrom(invite.from), digits = ""))
             } catch (error: SecurityException) {
                 publish(currentUi().copy(error = "Microphone permission is required."))
             }

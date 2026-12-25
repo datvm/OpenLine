@@ -217,6 +217,13 @@ public sealed class VoiceClient : IAsyncDisposable
         Notify();
     }
 
+    public async Task<bool> SendDigitsAsync(string digits)
+    {
+        if (!IsConnected)
+            return false;
+        return await _js.InvokeAsync<bool>("openLineVoice.sendDigits", digits);
+    }
+
     public async Task<string?> ConnectAsync(string e164, string? fromE164 = null)
     {
         if (!_initialized)

@@ -42,6 +42,8 @@ Answer does three things, in order:
 
 End call while ringing is `POST /api/calls/:sid/hangup`. Voicemail is `POST /api/calls/:sid/voicemail`. Outbound calls pass `To` and `From` (the selected household line). Twilio uses the TwiML App path. SignalWire outbound is `POST /api/calls/place` from the web client.
 
+During a connected call, **Keypad** (on the in-app call card and the full-screen call screen) sends DTMF tones for phone menus through the Twilio Voice SDK.
+
 ## Notifications
 
 Texts, missed calls, voicemail, and assistant recaps post system notifications, each on its own channel. The Worker's FCM messages are data-only, so Android displays nothing unless this app posts it. Texts, voicemail, and recaps are posted straight from the push; missed calls are worked out from the call rows that `/api/sync` returns, which also covers the foreground-service poll when no service account is configured. A call that rings out reaches the phone by push only if the carrier number has the status callback set (see the Worker README); otherwise the missed call appears at the next sync.

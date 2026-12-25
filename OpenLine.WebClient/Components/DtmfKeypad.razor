@@ -1,0 +1,40 @@
+<div class="ol-keypad" role="group" aria-label="Keypad" tabindex="-1" @ref="_pad" @onkeydown="OnKeyDown">
+    <output class="ol-keypad-digits" aria-label="Digits sent">@Digits</output>
+    <div class="ol-keypad-grid">
+        @foreach (var (digit, letters) in Keys)
+        {
+            <button type="button" class="ol-keypad-key" aria-label="@digit" @onclick="() => OnDigit.InvokeAsync(digit)">
+                <span>@digit</span>
+                <small aria-hidden="true">@letters</small>
+            </button>
+        }
+    </div>
+</div>
+
+@code {
+    private static readonly (string Digit, string Letters)[] Keys =
+    [
+        ("1", ""), ("2", "ABC"), ("3", "DEF"),
+        ("4", "GHI"), ("5", "JKL"), ("6", "MNO"),
+        ("7", "PQRS"), ("8", "TUV"), ("9", "WXYZ"),
+        ("*", ""), ("0", "+"), ("#", "")
+    ];
+
+    private ElementReference _pad;
+
+    [Parameter] public string Digits { get; set; } = "";
+    [Parameter] public EventCallback<string> OnDigit { get; set; }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (firstRender)
+            await _pad.FocusAsync(preventScroll: true);
+    }
+
+    private Task OnKeyDown(KeyboardEventArgs e)
+    {
+        if (e.Repeat || e.CtrlKey || e.MetaKey || e.AltKey || !Keys.Any(key => key.Digit == e.Key))
+            return Task.CompletedTask;
+        return OnDigit.InvokeAsync(e.Key);
+    }
+}

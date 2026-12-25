@@ -530,6 +530,8 @@ class OpenLineRepository(private val app: Context) {
 
     fun setSpeaker(on: Boolean) = voice.setSpeaker(on)
 
+    fun sendDigit(digit: Char) = voice.sendDigit(digit)
+
     suspend fun dial(e164: String) {
         if (_me.value?.provider.equals("signalwire", ignoreCase = true)) {
             _banner.value = "This phone cannot place SignalWire audio. Call from the web client."
