@@ -17,6 +17,8 @@ data class VoiceUi(
     val speaker: Boolean = false,
     val peer: String? = null,
     val connectedAt: Long? = null,
+    /** DTMF keys sent on the current call. */
+    val digits: String = "",
     val error: String? = null,
 )
 
@@ -92,6 +94,8 @@ class VoiceController(
     fun setMuted(muted: Boolean) = media.setMuted(muted)
 
     fun setSpeaker(on: Boolean) = media.setSpeaker(on)
+
+    fun sendDigit(digit: Char) = media.sendDigit(digit)
 
     fun unregister() {
         tokenAt = 0

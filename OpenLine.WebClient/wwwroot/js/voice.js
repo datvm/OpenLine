@@ -1,5 +1,5 @@
 // Voice audio stays in the browser. Never send MediaStream/PCM into WASM.
-// C# may only call: init, register, unregister, accept, armAutoAccept, disarmAutoAccept, ignore, hangup, mute, connect, destroy, microphoneStatus, requestMicrophone, startRingtone, stopRingtone, listAudioDevices, setAudioInput, setAudioOutput, startLevelMeters, stopLevelMeters.
+// C# may only call: init, register, unregister, accept, armAutoAccept, disarmAutoAccept, ignore, hangup, mute, sendDigits, connect, destroy, microphoneStatus, requestMicrophone, startRingtone, stopRingtone, listAudioDevices, setAudioInput, setAudioOutput, startLevelMeters, stopLevelMeters.
 // microphoneStatus re-queries the Permissions API and reports OnMicrophoneStatus when the grant changes.
 // Load exactly one SDK from token.provider (Twilio.Device or @signalwire/js).
 (function (global) {
@@ -845,6 +845,18 @@
     }
   }
 
+  async function sendDigits(digits) {
+    const call = voice._call;
+    if (!call || typeof call.sendDigits !== "function" || !/^[0-9*#]+$/.test(digits || "")) return false;
+    try {
+      await call.sendDigits(digits);
+      return true;
+    } catch (err) {
+      console.warn("OpenLine could not send DTMF", err);
+      return false;
+    }
+  }
+
   async function connect(e164, fromE164) {
     if (voice._provider === "signalwire") {
       throw new Error("SignalWire outbound is placed by the Worker, not Fabric dial.");
@@ -1013,6 +1025,7 @@
     ignore,
     hangup,
     mute,
+    sendDigits,
     connect,
     destroy,
     microphoneStatus,

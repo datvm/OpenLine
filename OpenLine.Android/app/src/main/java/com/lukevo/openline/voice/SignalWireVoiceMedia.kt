@@ -96,6 +96,8 @@ class SignalWireVoiceMedia(
         publish(currentUi().copy(speaker = on))
     }
 
+    override fun sendDigit(digit: Char) = Unit
+
     override fun unregister() {
         registered = false
         sat = null

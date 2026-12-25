@@ -14,6 +14,8 @@ Worker setup, secrets, Access, and Twilio webhooks: [OpenLine.Worker/README.md](
 | `OpenLine.TwilioTestCall` | Optional .NET console: PSTN test call into a household DID (play MP3, save recording). |
 | `OpenLine.SignalWireTestCall` | Optional .NET console: PSTN test call from a SignalWire DID into a Twilio household DID, or inbound listen/record on the SignalWire DID (play MP3, save recording). |
 
+During a connected call, the web and Android clients have a **Keypad** button that sends DTMF tones for phone menus. It goes straight through the Voice SDK, so the Worker is not involved. On the web you can also type the digits, `*`, and `#`.
+
 ## Prerequisites
 
 - Node.js 20+

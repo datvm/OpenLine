@@ -94,10 +94,17 @@ else if (State.ShowConnecting || State.Voice.IsConnected || State.Voice.IsCallin
                     <button type="button" class="os-secondary" @onclick="ToggleMuteAsync">
                         @(State.Voice.IsMuted ? "Unmute" : "Mute")
                     </button>
+                    <button type="button" class="os-secondary" aria-expanded="@(_keypad ? "true" : "false")" @onclick="ToggleKeypad">
+                        @(_keypad ? "Hide keypad" : "Keypad")
+                    </button>
                 }
                 <button type="button" class="ol-danger-btn" @onclick="HangupAsync">Hang up</button>
             </div>
         </div>
+        @if (_keypad && State.Voice.IsConnected)
+        {
+            <DtmfKeypad Digits="@_digits" OnDigit="SendDigitAsync" />
+        }
         <CallAudioControls />
     </div>
 }
@@ -144,6 +151,8 @@ else if (State.RemoteActiveCall is { } remote)
 
 @code {
     private bool _ringing;
+    private bool _keypad;
+    private string _digits = "";
 
     protected override void OnInitialized() => State.Changed += OnChanged;
 
@@ -155,7 +164,16 @@ else if (State.RemoteActiveCall is { } remote)
         await State.SyncIncomingRingAsync(_ringing);
     }
 
-    private void OnChanged() => InvokeAsync(StateHasChanged);
+    private void OnChanged() => InvokeAsync(() =>
+    {
+        if (!State.Voice.IsConnected)
+        {
+            _keypad = false;
+            _digits = "";
+        }
+
+        StateHasChanged();
+    });
 
     private Task AllowMicAsync() => State.AllowMicrophoneAsync();
 
@@ -176,6 +194,14 @@ else if (State.RemoteActiveCall is { } remote)
     private Task HangupAsync() => State.HangupAsync();
 
     private Task ToggleMuteAsync() => State.SetMutedAsync(!State.Voice.IsMuted);
+
+    private void ToggleKeypad() => _keypad = !_keypad;
+
+    private async Task SendDigitAsync(string digit)
+    {
+        if (await State.SendDigitsAsync(digit))
+            _digits += digit;
+    }
 
     public void Dispose()
     {
